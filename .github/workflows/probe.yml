@@ -1,0 +1,56 @@
+name: Sondaj pagini de căutare
+
+on:
+  workflow_dispatch:
+    inputs:
+      query:
+        description: Termen de căutare
+        default: iphone 15
+
+permissions:
+  contents: write
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Descarcă pagini
+        env:
+          Q: ${{ github.event.inputs.query }}
+        run: |
+          mkdir -p probe
+          UA="Mozilla/5.0 (Linux; Android 14; moto g84 5G) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+          QP=$(python3 -c "import urllib.parse,os;print(urllib.parse.quote_plus(os.environ['Q']))")
+          QE=$(python3 -c "import urllib.parse,os;print(urllib.parse.quote(os.environ['Q']))")
+          while IFS='|' read -r name url; do
+            [ -z "$name" ] && continue
+            u=$(echo "$url" | sed "s/{QP}/$QP/g; s/{QE}/$QE/g")
+            code=$(curl -sL --compressed -m 40 -A "$UA" -H "Accept-Language: ro-RO,ro;q=0.9" \
+              -H "Accept: text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8" \
+              -o "probe/$name.html" -w '%{http_code} %{size_download} %{url_effective}' "$u" || echo "ERR")
+            echo "$name $code" | tee -a probe/_status.txt
+          done <<'EOF'
+          emag|https://www.emag.ro/search/{QE}
+          altex|https://altex.ro/cauta/?q={QP}
+          altex_api|https://fenrir.altex.ro/catalog/search/{QE}
+          mediagalaxy_api|https://fenrir.mediagalaxy.ro/catalog/search/{QE}
+          flanco|https://www.flanco.ro/catalogsearch/result/?q={QP}
+          cel|https://www.cel.ro/cauta/{QP}/
+          pcgarage|https://www.pcgarage.ro/cauta/{QP}/
+          evomag|https://www.evomag.ro/?sn.q={QP}
+          vexio|https://www.vexio.ro/search/?q={QP}
+          compari|https://www.compari.ro/CategorySearch.php?st={QP}
+          price|https://www.price.ro/index.php?action=q&text={QP}
+          okazii|https://www.okazii.ro/cautare/{QP}.html
+          dedeman|https://www.dedeman.ro/ro/cautare?q={QP}
+          EOF
+      - name: Salvează în ramura probe
+        run: |
+          git config user.name "probe-bot"
+          git config user.email "probe-bot@users.noreply.github.com"
+          git checkout --orphan probe-results
+          git rm -rq --cached . || true
+          git add -f probe
+          git commit -qm "Rezultate sondaj"
+          git push -f origin probe-results
