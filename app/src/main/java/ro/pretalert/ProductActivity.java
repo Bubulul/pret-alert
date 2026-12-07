@@ -42,6 +42,7 @@ public class ProductActivity extends Activity {
     public static final String EXTRA_TITLE = "title";
     public static final String EXTRA_PRICE = "price";
     public static final String EXTRA_IMG = "img";
+    public static final String EXTRA_QUERY = "query";
 
     /** Rezultatele verificării de siguranță, pe domeniu, cât timp rulează aplicația. */
     private static final Map<String, SafetyChecker.Report> SAFETY_CACHE = new HashMap<>();
@@ -391,9 +392,23 @@ public class ProductActivity extends Activity {
             p.safetyLevel = safety.level;
             p.safetySummary = safety.summary();
         }
+        p.query = getIntent().getStringExtra(EXTRA_QUERY);
+        if (p.query == null || !SearchResult.matches(SearchResult.tokens(p.query), p.title)) {
+            p.query = SearchResult.queryFromTitle(p.title);
+        }
         ProductStore.upsert(this, p);
         PriceCheckJobService.schedule(this);
         updateTrackButton();
+        // compară imediat în toate magazinele, în fundal
+        final Product snapshot = p;
+        final android.content.Context app = getApplicationContext();
+        Executors.newSingleThreadExecutor().execute(new Runnable() {
+            @Override
+            public void run() {
+                PriceChecker.compareStores(app, snapshot, System.currentTimeMillis());
+                ProductStore.updateChecked(app, snapshot);
+            }
+        });
         Toast.makeText(this, "Urmăresc prețul. Te anunț când scade.", Toast.LENGTH_SHORT).show();
         askTarget(p);
     }

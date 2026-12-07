@@ -17,6 +17,17 @@ public class Product {
     public String imageUrl;
     public double oldPrice = -1;   // preț tăiat afișat de magazin
 
+    /** Căutarea cu care compar prețul în toate magazinele. */
+    public String query;
+    /** Cel mai mic preț găsit vreodată, în oricare magazin. */
+    public double bestPrice = -1;
+    public String bestStore;
+    public String bestUrl;
+    public long bestAt;
+    /** Ofertele din ultima comparare: [{store, title, price, url}], de la cel mai mic preț. */
+    public String offersJson;
+    public long offersAt;
+
     public double currentPrice = -1;
     public double initialPrice = -1;
     public double lowestPrice = -1;
@@ -37,6 +48,12 @@ public class Product {
         if (lowestPrice < 0 || price < lowestPrice) lowestPrice = price;
         currentPrice = price;
         lastChecked = when;
+        if (bestPrice < 0) {
+            bestPrice = price;
+            bestStore = store;
+            bestUrl = url;
+            bestAt = when;
+        }
         lastError = null;
         if (history.isEmpty() || history.get(history.size() - 1)[1] != price) {
             history.add(new double[]{when, price});
@@ -52,6 +69,13 @@ public class Product {
         o.put("store", store);
         o.put("currency", currency);
         o.put("imageUrl", imageUrl);
+        o.put("query", query);
+        o.put("bestPrice", bestPrice);
+        o.put("bestStore", bestStore);
+        o.put("bestUrl", bestUrl);
+        o.put("bestAt", bestAt);
+        o.put("offersJson", offersJson);
+        o.put("offersAt", offersAt);
         o.put("oldPrice", oldPrice);
         o.put("currentPrice", currentPrice);
         o.put("initialPrice", initialPrice);
@@ -73,6 +97,23 @@ public class Product {
         return o;
     }
 
+    private static String str(JSONObject o, String k) {
+        return o.isNull(k) ? null : o.optString(k, null);
+    }
+
+    /** Notează un preț văzut; întoarce true dacă e un minim istoric nou. */
+    public boolean considerBest(double price, String store, String url, long when) {
+        if (price <= 0) return false;
+        if (bestPrice < 0 || price < bestPrice - 0.5) {
+            bestPrice = price;
+            bestStore = store;
+            bestUrl = url;
+            bestAt = when;
+            return true;
+        }
+        return false;
+    }
+
     public static Product fromJson(JSONObject o) {
         Product p = new Product();
         p.id = o.optString("id");
@@ -82,6 +123,13 @@ public class Product {
         p.currency = o.optString("currency", "RON");
         p.imageUrl = o.isNull("imageUrl") ? null : o.optString("imageUrl", null);
         p.oldPrice = o.optDouble("oldPrice", -1);
+        p.query = str(o, "query");
+        p.bestPrice = o.optDouble("bestPrice", -1);
+        p.bestStore = str(o, "bestStore");
+        p.bestUrl = str(o, "bestUrl");
+        p.bestAt = o.optLong("bestAt");
+        p.offersJson = str(o, "offersJson");
+        p.offersAt = o.optLong("offersAt");
         p.currentPrice = o.optDouble("currentPrice", -1);
         p.initialPrice = o.optDouble("initialPrice", -1);
         p.lowestPrice = o.optDouble("lowestPrice", -1);

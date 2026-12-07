@@ -6,7 +6,6 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
-import android.net.Uri;
 
 import java.text.NumberFormat;
 import java.util.Locale;
@@ -28,7 +27,9 @@ public final class Notifier {
 
     public static void priceAlert(Context ctx, Product p, double oldPrice, boolean target) {
         ensureChannel(ctx);
-        Intent open = new Intent(Intent.ACTION_VIEW, Uri.parse(p.url));
+        Intent open = new Intent(ctx, ProductActivity.class);
+        open.putExtra(ProductActivity.EXTRA_URL, p.url);
+        open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         PendingIntent pi = PendingIntent.getActivity(ctx, p.id.hashCode(), open,
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
 
@@ -60,6 +61,41 @@ public final class Notifier {
             ctx.getSystemService(NotificationManager.class).notify(p.id.hashCode(), n);
         } catch (SecurityException ignored) {
             // permisiunea de notificări a fost refuzată
+        }
+    }
+
+    /** Alertă pentru cel mai mic preț găsit vreodată (în oricare magazin). */
+    public static void bestAlert(Context ctx, Product p, double oldBest, String oldStore, long oldAt, boolean target) {
+        ensureChannel(ctx);
+        String url = p.bestUrl != null ? p.bestUrl : p.url;
+        Intent open = new Intent(ctx, ProductActivity.class);
+        open.putExtra(ProductActivity.EXTRA_URL, url);
+        open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        PendingIntent pi = PendingIntent.getActivity(ctx, p.id.hashCode() + 1, open,
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+
+        String store = Store.nameForHost(p.bestStore != null ? p.bestStore : p.store);
+        String title = (target ? "🎯 Prețul dorit: " : "📉 Cel mai mic preț de până acum: ")
+                + money(p.bestPrice, p.currency) + " la " + store;
+        StringBuilder body = new StringBuilder(shortTitle(p.title, 80));
+        if (oldBest > 0) {
+            body.append("\nMinimul anterior: ").append(money(oldBest, p.currency));
+            if (oldStore != null) body.append(" la ").append(Store.nameForHost(oldStore));
+            if (oldAt > 0) body.append(", pe ").append(android.text.format.DateFormat.format("d MMM", oldAt));
+        }
+        if (target && p.targetPrice > 0) body.append("\nȚinta ta: ").append(money(p.targetPrice, p.currency));
+
+        Notification n = new Notification.Builder(ctx, CHANNEL)
+                .setSmallIcon(R.drawable.ic_stat_price)
+                .setContentTitle(title)
+                .setContentText(shortTitle(p.title, 60))
+                .setStyle(new Notification.BigTextStyle().bigText(body.toString()))
+                .setContentIntent(pi)
+                .setAutoCancel(true)
+                .build();
+        try {
+            ctx.getSystemService(NotificationManager.class).notify(p.id.hashCode(), n);
+        } catch (SecurityException ignored) {
         }
     }
 

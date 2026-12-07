@@ -473,6 +473,7 @@ public class MainActivity extends Activity {
 
     private void openUrl(String url, String title, double price, String img) {
         Intent i = new Intent(this, ProductActivity.class);
+        if (query != null) i.putExtra(ProductActivity.EXTRA_QUERY, query);
         i.putExtra(ProductActivity.EXTRA_URL, url);
         if (title != null) i.putExtra(ProductActivity.EXTRA_TITLE, title);
         if (price > 0) i.putExtra(ProductActivity.EXTRA_PRICE, price);
@@ -496,7 +497,9 @@ public class MainActivity extends Activity {
             p.store = WebFetcher.hostOf(url);
             p.imageUrl = r.imageUrl;
             p.oldPrice = r.oldPrice;
+            p.query = query;
             p.recordPrice(r.price, System.currentTimeMillis());
+            fillOffersFromResults(p);
             if (!r.store.aggregator) {
                 p.safetyLevel = SafetyChecker.LEVEL_OK;
                 p.safetySummary = "✓ Magazin mare și cunoscut în România (" + r.store.domain + ")";
@@ -506,6 +509,32 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "Urmăresc prețul. Te anunț când scade.", Toast.LENGTH_SHORT).show();
         }
         resultsAdapter.notifyDataSetChanged();
+    }
+
+    /** Ofertele pentru același produs din căutarea curentă: minimul se știe imediat. */
+    private void fillOffersFromResults(Product p) {
+        try {
+            JSONArray offers = new JSONArray();
+            java.util.Set<String> seen = new java.util.HashSet<>();
+            long now = System.currentTimeMillis();
+            for (SearchResult r : SearchResult.rank(rawResults, query, false)) {
+                if (!SearchResult.sameProduct(p.title, r.title) || !seen.add(r.store.id)) continue;
+                JSONObject o = new JSONObject();
+                o.put("store", r.store.name);
+                o.put("host", WebFetcher.hostOf(r.url));
+                o.put("title", r.title);
+                o.put("price", r.price);
+                o.put("url", r.url);
+                o.put("from", r.priceIsFrom);
+                offers.put(o);
+                if (!r.priceIsFrom) p.considerBest(r.price, WebFetcher.hostOf(r.url), r.url, now);
+            }
+            if (offers.length() > 0) {
+                p.offersJson = offers.toString();
+                p.offersAt = now;
+            }
+        } catch (Exception ignored) {
+        }
     }
 
     private class ResultsAdapter extends BaseAdapter {
@@ -531,6 +560,8 @@ public class MainActivity extends Activity {
             ImageLoader.load(h.img, r.imageUrl);
             h.title.setText(r.title);
             h.price.setText((r.priceIsFrom ? "de la " : "") + Notifier.money(r.price, "RON"));
+            Ui.strike(h.old);
+            h.meta.setMaxLines(1);
             if (r.oldPrice > r.price) {
                 h.old.setVisibility(View.VISIBLE);
                 h.old.setText(Notifier.money(r.oldPrice, "RON"));
@@ -650,8 +681,7 @@ public class MainActivity extends Activity {
         list.setOnItemClickListener(new AdapterView.OnItemClickListener() {
             @Override
             public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
-                Product p = tracked.get(position);
-                openUrl(p.url, p.title, p.currentPrice, p.imageUrl);
+                showOffers(tracked.get(position));
             }
         });
         list.setOnItemLongClickListener(new AdapterView.OnItemLongClickListener() {
@@ -670,6 +700,87 @@ public class MainActivity extends Activity {
         list.setEmptyView(empty);
         page.addView(area, new LinearLayout.LayoutParams(-1, 0, 1f));
         return page;
+    }
+
+    private String nowStoreName;
+
+    /** Cel mai mic preț de acum: din ofertele comparate sau de la magazinul produsului. */
+    private double[] bestOfferNow(Product p) {
+        double best = p.currentPrice;
+        nowStoreName = p.currentPrice > 0 ? Store.nameForHost(p.store) : null;
+        if (p.offersJson != null) {
+            try {
+                JSONArray a = new JSONArray(p.offersJson);
+                for (int i = 0; i < a.length(); i++) {
+                    JSONObject o = a.getJSONObject(i);
+                    if (o.optBoolean("from")) continue;
+                    double v = o.optDouble("price", -1);
+                    if (v > 0 && (best <= 0 || v < best)) {
+                        best = v;
+                        nowStoreName = o.optString("store");
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return new double[]{best};
+    }
+
+    /** Ofertele pe magazine pentru un produs urmărit. */
+    private void showOffers(final Product p) {
+        final List<String> labels = new ArrayList<>();
+        final List<String> urls = new ArrayList<>();
+        final List<Double> prices = new ArrayList<>();
+        labels.add("🏬 " + Store.nameForHost(p.store) + " (magazinul tău): "
+                + (p.currentPrice > 0 ? Notifier.money(p.currentPrice, p.currency) : "—"));
+        urls.add(p.url);
+        prices.add(p.currentPrice);
+        if (p.offersJson != null) {
+            try {
+                JSONArray a = new JSONArray(p.offersJson);
+                for (int i = 0; i < a.length(); i++) {
+                    JSONObject o = a.getJSONObject(i);
+                    String u = o.optString("url");
+                    if (ProductActivity.clean(u).equals(p.url)) continue;
+                    labels.add((o.optBoolean("from") ? "🔎 " : "🏬 ") + o.optString("store") + ": "
+                            + (o.optBoolean("from") ? "de la " : "") + Notifier.money(o.optDouble("price"), p.currency));
+                    urls.add(u);
+                    prices.add(o.optDouble("price"));
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        StringBuilder head = new StringBuilder();
+        if (p.bestPrice > 0) {
+            head.append("⭐ Cel mai mic preț găsit vreodată: ").append(Notifier.money(p.bestPrice, p.currency))
+                    .append(" la ").append(Store.nameForHost(p.bestStore != null ? p.bestStore : p.store));
+            if (p.bestAt > 0) head.append(", pe ").append(android.text.format.DateFormat.format("d MMM yyyy", p.bestAt));
+        }
+        if (p.offersAt > 0) {
+            head.append("\nOferte comparate ").append(DateUtils.getRelativeTimeSpanString(p.offersAt,
+                    System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS)).append(". Apasă pe una ca s-o deschizi.");
+        } else {
+            head.append("\nCompar prețul în toate magazinele la următoarea verificare (sau apasă „Verifică acum”).");
+        }
+        // titlul dialogului poartă rezumatul; lista e ordonată cum a venit (de la cel mai mic)
+        TextView t = Ui.text(this, Notifier.shortTitle(p.title, 90) + "\n\n" + head, 14, Ui.TEXT, false);
+        t.setPadding(Ui.dp(this, 22), Ui.dp(this, 18), Ui.dp(this, 22), Ui.dp(this, 6));
+        new AlertDialog.Builder(this)
+                .setCustomTitle(t)
+                .setItems(labels.toArray(new String[0]), new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int which) {
+                        openUrl(urls.get(which), p.title, prices.get(which), p.imageUrl);
+                    }
+                })
+                .setNeutralButton("Mai multe", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int w) {
+                        productMenu(p);
+                    }
+                })
+                .setPositiveButton("Închide", null)
+                .show();
     }
 
     private void refreshTracked() {
@@ -813,11 +924,15 @@ public class MainActivity extends Activity {
             final Product p = tracked.get(i);
             ImageLoader.load(h.img, p.imageUrl);
             h.title.setText(p.title);
-            h.price.setText(p.currentPrice > 0 ? Notifier.money(p.currentPrice, p.currency) : "—");
-            h.old.setVisibility(View.GONE);
+            double[] now = bestOfferNow(p);
+            String nowStore = nowStoreName;
+            h.price.setText(now[0] > 0 ? Notifier.money(now[0], p.currency) : "—");
+            h.old.setVisibility(View.VISIBLE);
+            Ui.unstrike(h.old);
+            h.old.setText(nowStore != null ? "acum la " + nowStore : "");
             h.badge.setVisibility(View.GONE);
-            if (p.initialPrice > 0 && p.currentPrice > 0 && Math.abs(p.currentPrice - p.initialPrice) >= 1) {
-                double diff = p.currentPrice - p.initialPrice;
+            if (p.initialPrice > 0 && now[0] > 0 && Math.abs(now[0] - p.initialPrice) >= 1) {
+                double diff = now[0] - p.initialPrice;
                 int pct = (int) Math.round(Math.abs(diff) * 100 / p.initialPrice);
                 h.badge2.setVisibility(View.VISIBLE);
                 h.badge2.setText((diff < 0 ? "▼ " : "▲ ") + pct + "%");
@@ -826,11 +941,16 @@ public class MainActivity extends Activity {
                 h.badge2.setVisibility(View.GONE);
             }
             StringBuilder meta = new StringBuilder();
-            meta.append(SafetyChecker.emojiFor(p.safetyLevel)).append(' ').append(Store.nameForHost(p.store));
+            if (p.bestPrice > 0) {
+                meta.append("⭐ Minim: ").append(Notifier.money(p.bestPrice, p.currency))
+                        .append(" la ").append(Store.nameForHost(p.bestStore != null ? p.bestStore : p.store));
+                if (p.bestAt > 0) meta.append(", ").append(android.text.format.DateFormat.format("d MMM", p.bestAt));
+            }
             if (p.targetPrice > 0) meta.append(" · țintă ").append(Notifier.money(p.targetPrice, p.currency));
-            if (p.lastError != null) meta.append(" · ⚠ ").append(p.lastError);
+            if (p.lastError != null && nowStore == null) meta.append(" · ⚠ ").append(p.lastError);
             h.meta.setText(meta);
-            h.meta.setTextColor(p.lastError != null ? Ui.RED : Ui.MUTED);
+            h.meta.setMaxLines(2);
+            h.meta.setTextColor(Ui.MUTED);
             h.bell.setText("⋮");
             h.bell.setAlpha(1f);
             h.bell.setOnClickListener(new View.OnClickListener() {
@@ -912,7 +1032,8 @@ public class MainActivity extends Activity {
                 .setTitle("Cum funcționează")
                 .setMessage("• Caută: scrii produsul, iar eu caut în paralel în magazinele bifate și ordonez ofertele după preț. Accesoriile (huse, folii, cabluri) sunt ascunse; le poți afișa.\n\n"
                         + "• Apasă pe o ofertă ca s-o deschizi aici, în aplicație. Jos vezi prețul și dacă magazinul e sigur.\n\n"
-                        + "• 🔕 / Urmărește prețul: verific prețul în fundal și îți trimit notificare când scade.\n\n"
+                        + "• 🔕 / Urmărește prețul: verific periodic produsul în TOATE magazinele și țin minte cel mai mic preț găsit vreodată, cu magazinul și data. Te anunț când apare un minim nou sau când ajunge la prețul dorit.\n\n"
+                        + "• În Urmărite, apasă pe un produs ca să vezi ofertele pe magazine.\n\n"
                         + "• Siguranța: HTTPS, vechimea domeniului, CUI și Reg. Com., trimiterea la ANPC și SOL, politica de retur, nume care imită magazine cunoscute. Nu e o garanție. Pe eMAG, verifică și cine vinde efectiv (eMAG sau un partener).\n\n"
                         + "• Dacă un magazin arată „⚠ verificare”, apasă pe el și treci o dată de verificarea anti-robot.\n\n"
                         + "• Pe Motorola: Setări → Aplicații → Preț Alert → Baterie → Fără restricții, ca verificările din fundal să ruleze.\n\n"

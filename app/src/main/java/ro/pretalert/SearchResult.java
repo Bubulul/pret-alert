@@ -32,7 +32,7 @@ public class SearchResult {
 
     public static String normalize(String s) {
         if (s == null) return "";
-        String n = Normalizer.normalize(s.toLowerCase(Locale.ROOT), Normalizer.Form.NFD)
+        String n = Normalizer.normalize(s.toLowerCase(Locale.ROOT).replace("+", " plus "), Normalizer.Form.NFD)
                 .replaceAll("\\p{M}", "");
         return n.replaceAll("[^a-z0-9]+", " ").trim();
     }
@@ -128,6 +128,76 @@ public class SearchResult {
             }
         });
         return out;
+    }
+
+    /* ---------- același produs în magazine diferite ---------- */
+
+    private static final Set<String> FILLER = new HashSet<>(Arrays.asList(
+            "telefon", "mobil", "smartphone", "de", "cu", "si", "pentru", "in", "la", "the", "and",
+            "dual", "sim", "nou", "new", "original", "oficial", "garantie", "ro", "eu", "versiune"));
+
+    /** Cuvinte care schimbă modelul: iPhone 15 ≠ iPhone 15 Pro. */
+    private static final Set<String> MODEL_WORDS = new HashSet<>(Arrays.asList(
+            "pro", "max", "plus", "ultra", "mini", "lite", "fe", "se", "air", "note", "edge", "neo", "slim"));
+
+    private static Set<String> keyTokens(String title) {
+        Set<String> out = new HashSet<>();
+        List<String> raw = tokens(title);
+        for (String t : raw) if (!FILLER.contains(t)) out.add(t);
+        return out;
+    }
+
+    private static String biggestCapacity(Set<String> toks) {
+        String best = null;
+        long bestVal = -1;
+        for (String t : toks) {
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("^(\\d+)(gb|tb)$").matcher(t);
+            if (m.find()) {
+                long v = Long.parseLong(m.group(1)) * ("tb".equals(m.group(2)) ? 1024 : 1);
+                if (v > bestVal) {
+                    bestVal = v;
+                    best = t;
+                }
+            }
+        }
+        return best;
+    }
+
+    /** E același produs (poate altă culoare), vândut de alt magazin? */
+    public static boolean sameProduct(String trackedTitle, String candidate) {
+        Set<String> a = keyTokens(trackedTitle);
+        Set<String> b = keyTokens(candidate);
+        if (a.isEmpty() || b.isEmpty()) return false;
+        for (String w : MODEL_WORDS) if (a.contains(w) != b.contains(w)) return false;
+        String cap = biggestCapacity(a);
+        if (cap != null && !b.contains(cap) && !normalize(candidate).replace(" ", "").contains(cap)) return false;
+        String capB = biggestCapacity(b);
+        if (capB != null && cap != null && !capB.equals(cap)) return false;
+        // numerele de model (15, s24, v15, a55) trebuie să coincidă; capacități și „5g” nu contează aici
+        int seen = 0;
+        for (String t : tokens(trackedTitle)) {
+            if (FILLER.contains(t)) continue;
+            if (++seen > 6) break; // modelul e la începutul titlului; restul sunt specificații
+            if (t.matches("[a-z]{0,2}\\d{1,3}[a-z]{0,2}") && !t.matches("\\d+(gb|tb|mb|mah|w|hz|mp|g|m)")
+                    && !b.contains(t)) return false;
+        }
+        int inter = 0;
+        for (String t : a) if (b.contains(t)) inter++;
+        int union = a.size() + b.size() - inter;
+        return inter / (double) union >= 0.45 || (inter >= 3 && inter / (double) Math.min(a.size(), b.size()) >= 0.6);
+    }
+
+    /** O căutare scurtă din titlul produsului: marcă, model, capacitate. */
+    public static String queryFromTitle(String title) {
+        StringBuilder sb = new StringBuilder();
+        int n = 0;
+        for (String t : tokens(title)) {
+            if (FILLER.contains(t)) continue;
+            if (sb.length() > 0) sb.append(' ');
+            sb.append(t);
+            if (++n >= 5 || t.matches("\\d+(gb|tb)")) break;
+        }
+        return sb.toString();
     }
 
     public static int countAccessories(List<SearchResult> all, String query) {

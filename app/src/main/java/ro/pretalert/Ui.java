@@ -75,6 +75,10 @@ public final class Ui {
         t.setPaintFlags(t.getPaintFlags() | Paint.STRIKE_THRU_TEXT_FLAG);
     }
 
+    public static void unstrike(TextView t) {
+        t.setPaintFlags(t.getPaintFlags() & ~Paint.STRIKE_THRU_TEXT_FLAG);
+    }
+
     public static TextView chip(Context c, String s, int fg, int bg) {
         TextView t = text(c, s, 12, fg, true);
         t.setPadding(dp(c, 10), dp(c, 5), dp(c, 10), dp(c, 5));
