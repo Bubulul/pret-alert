@@ -2,6 +2,8 @@ package ro.pretalert;
 
 import android.content.Context;
 
+import org.json.JSONObject;
+
 import java.util.List;
 
 /** Reverifică toate produsele și trimite notificări când prețul scade. */
@@ -32,15 +34,40 @@ public final class PriceChecker {
     public static boolean checkOne(Context ctx, Product p) {
         long now = System.currentTimeMillis();
         try {
-            WebFetcher.Page page = WebFetcher.get(p.url);
-            PriceParser.Result r = PriceParser.parse(page.html, page.finalUrl);
-            if (r.price <= 0) {
-                p.lastError = "Nu am mai găsit prețul pe pagină (poate produsul s-a epuizat)";
+            double price = -1;
+            String httpError = null;
+            // 1. cerere simplă (rapidă)
+            try {
+                WebFetcher.Page page = WebFetcher.get(p.url);
+                PriceParser.Result r = PriceParser.parse(page.html, page.finalUrl);
+                price = r.price;
+            } catch (Exception e) {
+                httpError = e.getMessage();
+            }
+            // 2. dacă site-ul cere JavaScript sau verificare anti-robot: browserul intern
+            if (price <= 0) {
+                JSONObject r = PageLoader.loadBlocking(ctx, p.url, 30000);
+                if (r != null) {
+                    price = r.optDouble("price", -1);
+                    if (price > 0 && (p.imageUrl == null || p.imageUrl.isEmpty())) {
+                        String img = r.optString("img", "");
+                        if (!img.isEmpty()) p.imageUrl = img;
+                    }
+                    if (price > 0) p.oldPrice = r.optDouble("old", -1);
+                    if (price <= 0 && "challenge".equals(r.optString("state"))) {
+                        httpError = "Magazinul cere verificare anti-robot; deschide produsul o dată în aplicație";
+                    }
+                }
+            }
+            if (price <= 0) {
+                p.lastError = httpError != null ? httpError : "Nu am mai găsit prețul pe pagină (poate produsul s-a epuizat)";
                 p.lastChecked = now;
                 return false;
             }
             double previous = p.currentPrice;
-            p.recordPrice(r.price, now);
+            p.recordPrice(price, now);
+            PriceParser.Result r = new PriceParser.Result();
+            r.price = price;
 
             boolean dropped = previous > 0 && previous - r.price >= MIN_DROP_RON;
             boolean hitTarget = p.targetPrice > 0 && r.price <= p.targetPrice

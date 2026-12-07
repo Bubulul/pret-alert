@@ -3,14 +3,11 @@ package ro.pretalert;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.content.ClipData;
-import android.content.ClipboardManager;
+import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
-import android.graphics.Typeface;
-import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -18,65 +15,100 @@ import android.os.Looper;
 import android.text.InputType;
 import android.text.format.DateUtils;
 import android.view.Gravity;
-import android.view.Menu;
-import android.view.MenuItem;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.Window;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
+import android.webkit.WebView;
 import android.widget.AdapterView;
 import android.widget.BaseAdapter;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
+import android.widget.PopupMenu;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import java.net.URLEncoder;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedList;
 import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.Executors;
 
 public class MainActivity extends Activity {
-    private static final int MENU_ADD = 1, MENU_CHECK = 2, MENU_INTERVAL = 3, MENU_ABOUT = 4;
+    private static final int WEB_WORKERS = 3;
+    private static final long STORE_TIMEOUT_MS = 22000;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
-    private final List<Product> items = new ArrayList<>();
-    private Adapter adapter;
-    private TextView empty;
+
+    // căutare
+    private EditText searchBox;
+    private LinearLayout statusRow;
+    private HorizontalScrollView statusScroll;
+    private TextView summary, accessoryToggle;
+    private ListView resultsList;
+    private View intro;
+    private final List<SearchResult> rawResults = new ArrayList<>();
+    private final List<SearchResult> shown = new ArrayList<>();
+    private ResultsAdapter resultsAdapter;
+    private boolean showAccessories;
+    private String query;
+    private int searchGen;
+    private final LinkedList<Store> queue = new LinkedList<>();
+    private final Map<Store, TextView> chips = new HashMap<>();
+    private final List<WebView> workers = new ArrayList<>();
+    private final List<PageLoader.Job> jobs = new ArrayList<>();
+    private int pending;
+
+    // urmărite
+    private final List<Product> tracked = new ArrayList<>();
+    private TrackedAdapter trackedAdapter;
+    private TextView trackedHeader;
     private boolean checking;
+
+    private View searchPage, trackedPage;
+    private TextView tabSearch, tabTracked;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        requestWindowFeature(Window.FEATURE_NO_TITLE);
+        getWindow().setStatusBarColor(Ui.PRIMARY_DARK);
 
-        FrameLayout root = new FrameLayout(this);
-        ListView list = new ListView(this);
-        list.setDividerHeight(1);
-        adapter = new Adapter();
-        list.setAdapter(adapter);
-        list.setOnItemClickListener(new AdapterView.OnItemClickListener() {
-            @Override
-            public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
-                showProductMenu(items.get(position));
-            }
-        });
-        root.addView(list);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(Ui.BG);
 
-        empty = new TextView(this);
-        empty.setText("Niciun produs urmărit încă.\n\n"
-                + "Cum adaugi unul:\n"
-                + "1. Deschide produsul în browser sau în aplicația magazinului (eMAG, Altex, Flanco etc.)\n"
-                + "2. Apasă „Distribuie”\n"
-                + "3. Alege „Urmărește prețul”\n\n"
-                + "Sau copiază linkul și apasă ＋ sus.");
-        empty.setTextSize(16);
-        empty.setGravity(Gravity.CENTER_VERTICAL);
-        int pad = dp(28);
-        empty.setPadding(pad, pad, pad, pad);
-        root.addView(empty);
-        list.setEmptyView(empty);
+        root.addView(header());
 
+        FrameLayout content = new FrameLayout(this);
+        // Browserele ascunse care fac căutările stau sub pagini, nevăzute.
+        FrameLayout webHost = new FrameLayout(this);
+        content.addView(webHost, new FrameLayout.LayoutParams(Ui.dp(this, 412), Ui.dp(this, 900)));
+        for (int i = 0; i < WEB_WORKERS; i++) {
+            WebView w = PageLoader.newWebView(this, false);
+            webHost.addView(w, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            workers.add(w);
+        }
+        searchPage = buildSearchPage();
+        trackedPage = buildTrackedPage();
+        content.addView(searchPage, new FrameLayout.LayoutParams(-1, -1));
+        content.addView(trackedPage, new FrameLayout.LayoutParams(-1, -1));
+        root.addView(content, new LinearLayout.LayoutParams(-1, 0, 1f));
+
+        root.addView(bottomNav());
         setContentView(root);
+        selectTab(0);
 
         Notifier.ensureChannel(this);
         PriceCheckJobService.schedule(this);
@@ -89,81 +121,578 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        refresh();
+        refreshTracked();
+        if (resultsAdapter != null) resultsAdapter.notifyDataSetChanged();
     }
 
-    private void refresh() {
-        items.clear();
-        items.addAll(ProductStore.load(this));
-        adapter.notifyDataSetChanged();
+    /* ======================= antet ======================= */
+
+    private View header() {
+        LinearLayout h = new LinearLayout(this);
+        h.setOrientation(LinearLayout.VERTICAL);
+        h.setBackgroundColor(Ui.PRIMARY);
+        h.setPadding(Ui.dp(this, 16), Ui.dp(this, 10), Ui.dp(this, 8), Ui.dp(this, 14));
+
+        LinearLayout top = new LinearLayout(this);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = Ui.text(this, "Preț Alert", 20, Color.WHITE, true);
+        top.addView(title, Ui.lpWeight());
+        final TextView menu = Ui.text(this, "⋮", 22, Color.WHITE, true);
+        menu.setGravity(Gravity.CENTER);
+        menu.setBackground(Ui.pressable(this, Color.TRANSPARENT, 24));
+        menu.setClickable(true);
+        menu.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showMainMenu(menu);
+            }
+        });
+        top.addView(menu, new LinearLayout.LayoutParams(Ui.dp(this, 44), Ui.dp(this, 44)));
+        h.addView(top);
+
+        LinearLayout box = new LinearLayout(this);
+        box.setGravity(Gravity.CENTER_VERTICAL);
+        box.setBackground(Ui.round(this, Color.WHITE, 26));
+        box.setPadding(Ui.dp(this, 16), 0, Ui.dp(this, 4), 0);
+        searchBox = new EditText(this);
+        searchBox.setHint("Caută în toate magazinele…");
+        searchBox.setTextSize(16);
+        searchBox.setTextColor(Ui.TEXT);
+        searchBox.setHintTextColor(Ui.MUTED);
+        searchBox.setBackground(null);
+        searchBox.setSingleLine(true);
+        searchBox.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+        searchBox.setInputType(InputType.TYPE_CLASS_TEXT);
+        searchBox.setOnEditorActionListener(new TextView.OnEditorActionListener() {
+            @Override
+            public boolean onEditorAction(TextView v, int actionId, KeyEvent event) {
+                startSearch(searchBox.getText().toString());
+                return true;
+            }
+        });
+        box.addView(searchBox, Ui.lpWeight());
+        TextView go = Ui.text(this, "🔍", 18, Color.WHITE, false);
+        go.setGravity(Gravity.CENTER);
+        go.setBackground(Ui.pressable(this, Ui.ACCENT, 22));
+        go.setClickable(true);
+        go.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                startSearch(searchBox.getText().toString());
+            }
+        });
+        box.addView(go, new LinearLayout.LayoutParams(Ui.dp(this, 44), Ui.dp(this, 44)));
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(-1, Ui.dp(this, 52));
+        blp.topMargin = Ui.dp(this, 8);
+        blp.rightMargin = Ui.dp(this, 8);
+        h.addView(box, blp);
+        return h;
     }
 
-    @Override
-    public boolean onCreateOptionsMenu(Menu menu) {
-        menu.add(0, MENU_ADD, 0, "＋ Adaugă").setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
-        menu.add(0, MENU_CHECK, 1, "Verifică acum").setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM);
-        menu.add(0, MENU_INTERVAL, 2, "Cât de des verific");
-        menu.add(0, MENU_ABOUT, 3, "Cum funcționează");
-        return true;
+    private View bottomNav() {
+        LinearLayout nav = new LinearLayout(this);
+        nav.setBackgroundColor(Color.WHITE);
+        nav.setElevation(Ui.dp(this, 10));
+        tabSearch = navItem("🔍\nCaută");
+        tabTracked = navItem("🔔\nUrmărite");
+        tabSearch.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                selectTab(0);
+            }
+        });
+        tabTracked.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                selectTab(1);
+            }
+        });
+        nav.addView(tabSearch, new LinearLayout.LayoutParams(0, Ui.dp(this, 60), 1f));
+        nav.addView(tabTracked, new LinearLayout.LayoutParams(0, Ui.dp(this, 60), 1f));
+        return nav;
     }
 
-    @Override
-    public boolean onOptionsItemSelected(MenuItem item) {
-        switch (item.getItemId()) {
-            case MENU_ADD:
-                askForLink();
-                return true;
-            case MENU_CHECK:
-                checkNow();
-                return true;
-            case MENU_INTERVAL:
-                chooseInterval();
-                return true;
-            case MENU_ABOUT:
-                showAbout();
-                return true;
+    private TextView navItem(String s) {
+        TextView t = Ui.text(this, s, 12, Ui.MUTED, true);
+        t.setGravity(Gravity.CENTER);
+        t.setBackground(Ui.pressable(this, Color.WHITE, 0));
+        t.setClickable(true);
+        return t;
+    }
+
+    private void selectTab(int i) {
+        searchPage.setVisibility(i == 0 ? View.VISIBLE : View.GONE);
+        trackedPage.setVisibility(i == 1 ? View.VISIBLE : View.GONE);
+        tabSearch.setTextColor(i == 0 ? Ui.PRIMARY : Ui.MUTED);
+        tabTracked.setTextColor(i == 1 ? Ui.PRIMARY : Ui.MUTED);
+        if (i == 1) {
+            refreshTracked();
+            hideKeyboard();
         }
-        return super.onOptionsItemSelected(item);
     }
 
-    private void askForLink() {
-        final EditText input = new EditText(this);
-        input.setInputType(InputType.TYPE_TEXT_VARIATION_URI);
-        input.setHint("https://www.emag.ro/…");
-        ClipboardManager cm = getSystemService(ClipboardManager.class);
-        if (cm != null && cm.hasPrimaryClip()) {
-            ClipData clip = cm.getPrimaryClip();
-            if (clip != null && clip.getItemCount() > 0) {
-                CharSequence t = clip.getItemAt(0).coerceToText(this);
-                if (t != null && t.toString().contains("http")) input.setText(t);
+    /* ======================= pagina Caută ======================= */
+
+    private View buildSearchPage() {
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setBackgroundColor(Ui.BG);
+        page.setClickable(true); // acoperă complet browserele ascunse
+
+        statusScroll = new HorizontalScrollView(this);
+        statusScroll.setHorizontalScrollBarEnabled(false);
+        statusRow = new LinearLayout(this);
+        statusRow.setPadding(Ui.dp(this, 12), Ui.dp(this, 10), Ui.dp(this, 12), Ui.dp(this, 2));
+        statusScroll.addView(statusRow);
+        statusScroll.setVisibility(View.GONE);
+        page.addView(statusScroll);
+
+        LinearLayout sumRow = new LinearLayout(this);
+        sumRow.setGravity(Gravity.CENTER_VERTICAL);
+        sumRow.setPadding(Ui.dp(this, 16), Ui.dp(this, 6), Ui.dp(this, 12), Ui.dp(this, 4));
+        summary = Ui.text(this, "", 13, Ui.MUTED, false);
+        sumRow.addView(summary, Ui.lpWeight());
+        accessoryToggle = Ui.chip(this, "", Ui.PRIMARY, Color.parseColor("#E3ECFA"));
+        accessoryToggle.setVisibility(View.GONE);
+        accessoryToggle.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showAccessories = !showAccessories;
+                rerank();
+            }
+        });
+        sumRow.addView(accessoryToggle);
+        page.addView(sumRow);
+
+        FrameLayout listArea = new FrameLayout(this);
+        resultsList = new ListView(this);
+        resultsList.setDivider(null);
+        resultsList.setDividerHeight(0);
+        resultsList.setClipToPadding(false);
+        resultsList.setPadding(0, 0, 0, Ui.dp(this, 12));
+        resultsAdapter = new ResultsAdapter();
+        resultsList.setAdapter(resultsAdapter);
+        resultsList.setOnItemClickListener(new AdapterView.OnItemClickListener() {
+            @Override
+            public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
+                openResult(shown.get(position));
+            }
+        });
+        listArea.addView(resultsList);
+        intro = buildIntro();
+        listArea.addView(intro);
+        page.addView(listArea, new LinearLayout.LayoutParams(-1, 0, 1f));
+        return page;
+    }
+
+    private View buildIntro() {
+        LinearLayout v = new LinearLayout(this);
+        v.setOrientation(LinearLayout.VERTICAL);
+        v.setPadding(Ui.dp(this, 24), Ui.dp(this, 28), Ui.dp(this, 24), Ui.dp(this, 24));
+        v.addView(Ui.text(this, "Ce vrei să cumperi?", 22, Ui.TEXT, true));
+        TextView d = Ui.text(this, "Caut în același timp pe eMAG, Altex, Media Galaxy, Flanco, Cel.ro, PC Garage, evoMAG, Vexio și Compari.ro, și îți arăt ofertele de la cel mai mic preț.",
+                15, Ui.MUTED, false);
+        d.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 20));
+        v.addView(d);
+        v.addView(Ui.text(this, "Încearcă:", 13, Ui.MUTED, true));
+        String[] ex = {"iPhone 15 128GB", "Samsung Galaxy S24", "aspirator Dyson V15", "televizor LG OLED 55", "PlayStation 5"};
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        for (final String e : ex) {
+            TextView c = Ui.chip(this, "🔍  " + e, Ui.PRIMARY, Color.WHITE);
+            c.setTextSize(14);
+            c.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            c.setPadding(Ui.dp(this, 14), Ui.dp(this, 10), Ui.dp(this, 14), Ui.dp(this, 10));
+            c.setBackground(Ui.pressable(this, Color.WHITE, 12));
+            c.setClickable(true);
+            c.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View view) {
+                    searchBox.setText(e);
+                    startSearch(e);
+                }
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+            lp.topMargin = Ui.dp(this, 8);
+            col.addView(c, lp);
+        }
+        v.addView(col);
+        TextView tip = Ui.text(this, "\nPoți adăuga produse și din alte aplicații: Distribuie → Preț Alert.", 13, Ui.MUTED, false);
+        v.addView(tip);
+        android.widget.ScrollView sv = new android.widget.ScrollView(this);
+        sv.addView(v);
+        return sv;
+    }
+
+    private void startSearch(String q) {
+        q = q == null ? "" : q.trim();
+        if (q.length() < 2) {
+            Toast.makeText(this, "Scrie ce produs cauți.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        hideKeyboard();
+        selectTab(0);
+        cancelSearch();
+        searchGen++;
+        query = q;
+        rawResults.clear();
+        shown.clear();
+        showAccessories = false;
+        resultsAdapter.notifyDataSetChanged();
+        intro.setVisibility(View.GONE);
+
+        List<Store> stores = Store.enabled(this);
+        queue.clear();
+        queue.addAll(stores);
+        pending = stores.size();
+        chips.clear();
+        statusRow.removeAllViews();
+        for (Store s : stores) {
+            TextView c = Ui.chip(this, "⏳ " + s.name, Ui.MUTED, Color.WHITE);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+            lp.rightMargin = Ui.dp(this, 6);
+            statusRow.addView(c, lp);
+            chips.put(s, c);
+        }
+        statusScroll.setVisibility(View.VISIBLE);
+        updateSummary();
+        for (WebView w : workers) runNext(w, searchGen);
+    }
+
+    private void runNext(final WebView w, final int gen) {
+        if (gen != searchGen) return;
+        final Store s = queue.poll();
+        if (s == null) return;
+        String expr = "__pa.search(" + JSONObject.quote(query) + ")";
+        PageLoader.Job job = PageLoader.load(w, s.searchUrlFor(query), expr, STORE_TIMEOUT_MS, new PageLoader.Callback() {
+            @Override
+            public void onResult(JSONObject result) {
+                if (gen != searchGen) return;
+                onStoreResult(s, result);
+                runNext(w, gen);
+            }
+        });
+        jobs.add(job);
+    }
+
+    private void onStoreResult(final Store s, JSONObject r) {
+        pending--;
+        TextView chip = chips.get(s);
+        String state = r == null ? "error" : r.optString("state");
+        JSONArray items = r == null ? null : r.optJSONArray("items");
+        int added = 0;
+        if (items != null) {
+            for (int i = 0; i < items.length(); i++) {
+                JSONObject o = items.optJSONObject(i);
+                if (o == null) continue;
+                SearchResult sr = new SearchResult();
+                sr.title = o.optString("title");
+                sr.url = o.optString("url");
+                sr.price = o.optDouble("price", -1);
+                sr.oldPrice = o.optDouble("old", -1);
+                sr.imageUrl = o.isNull("img") ? null : o.optString("img", null);
+                sr.store = s;
+                sr.priceIsFrom = o.optBoolean("from", false) && s.aggregator;
+                if (o.has("stock") && !o.isNull("stock")) sr.inStock = o.optBoolean("stock");
+                rawResults.add(sr);
+                added++;
             }
         }
-        FrameLayout wrap = new FrameLayout(this);
-        wrap.setPadding(dp(20), dp(8), dp(20), 0);
-        wrap.addView(input);
-        new AlertDialog.Builder(this)
-                .setTitle("Linkul produsului")
-                .setView(wrap)
-                .setNegativeButton("Anulează", null)
-                .setPositiveButton("Continuă", new DialogInterface.OnClickListener() {
+        int relevant = 0;
+        for (SearchResult x : SearchResult.rank(rawResults, query, true)) if (x.store == s) relevant++;
+        if (chip != null) {
+            if ("challenge".equals(state)) {
+                chip.setText("⚠ " + s.name + ": verificare");
+                chip.setTextColor(Ui.YELLOW);
+                chip.setBackground(Ui.round(this, Ui.YELLOW_BG, 14));
+                chip.setOnClickListener(new View.OnClickListener() {
                     @Override
-                    public void onClick(DialogInterface d, int w) {
-                        Intent i = new Intent(MainActivity.this, AddProductActivity.class);
-                        i.putExtra(AddProductActivity.EXTRA_URL, input.getText().toString());
-                        startActivity(i);
+                    public void onClick(View v) {
+                        // utilizatorul trece o dată de verificare; cookie-ul rămâne pentru data viitoare
+                        Toast.makeText(MainActivity.this, s.name + " cere o verificare anti-robot. Treci de ea o dată, apoi caută din nou.", Toast.LENGTH_LONG).show();
+                        openUrl(s.searchUrlFor(query), null, -1, null);
                     }
-                })
-                .show();
+                });
+            } else if (added > 0) {
+                chip.setText("✓ " + s.name + " · " + relevant);
+                chip.setTextColor(Ui.GREEN);
+                chip.setBackground(Ui.round(this, Ui.GREEN_BG, 14));
+            } else {
+                chip.setText((r == null ? "✕ " : "– ") + s.name + (r == null ? "" : " · 0"));
+                chip.setTextColor(Ui.MUTED);
+                chip.setBackground(Ui.round(this, Color.parseColor("#EEF0F3"), 14));
+                final String st = state;
+                chip.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        Toast.makeText(MainActivity.this, "error".equals(st)
+                                ? s.name + " nu a răspuns la timp. Apasă din nou pe 🔍 ca să reîncerci."
+                                : s.name + " nu are rezultate pentru această căutare. Apasă ca să vezi pagina.", Toast.LENGTH_SHORT).show();
+                        openUrl(s.searchUrlFor(query), null, -1, null);
+                    }
+                });
+            }
+        }
+        rerank();
+    }
+
+    private void rerank() {
+        shown.clear();
+        shown.addAll(SearchResult.rank(rawResults, query, showAccessories));
+        resultsAdapter.notifyDataSetChanged();
+        int acc = SearchResult.countAccessories(rawResults, query);
+        if (acc > 0) {
+            accessoryToggle.setVisibility(View.VISIBLE);
+            accessoryToggle.setText(showAccessories ? "Ascunde accesoriile" : "+ " + acc + " accesorii");
+        } else {
+            accessoryToggle.setVisibility(View.GONE);
+        }
+        updateSummary();
+    }
+
+    private void updateSummary() {
+        if (query == null) {
+            summary.setText("");
+            return;
+        }
+        String s = shown.size() == 0
+                ? (pending > 0 ? "Caut „" + query + "”…" : "Niciun rezultat pentru „" + query + "”. Încearcă alte cuvinte.")
+                : shown.size() + " oferte, de la cel mai mic preț" + (pending > 0 ? " · mai caut în " + pending + " magazine…" : "");
+        summary.setText(s);
+    }
+
+    private void cancelSearch() {
+        for (PageLoader.Job j : jobs) j.cancel();
+        jobs.clear();
+        queue.clear();
+    }
+
+    private void openResult(SearchResult r) {
+        openUrl(r.url, r.title, r.priceIsFrom ? -1 : r.price, r.imageUrl);
+    }
+
+    private void openUrl(String url, String title, double price, String img) {
+        Intent i = new Intent(this, ProductActivity.class);
+        i.putExtra(ProductActivity.EXTRA_URL, url);
+        if (title != null) i.putExtra(ProductActivity.EXTRA_TITLE, title);
+        if (price > 0) i.putExtra(ProductActivity.EXTRA_PRICE, price);
+        if (img != null) i.putExtra(ProductActivity.EXTRA_IMG, img);
+        startActivity(i);
+    }
+
+    /** Urmărește direct din lista de rezultate, fără să deschizi pagina. */
+    private void quickTrack(SearchResult r) {
+        String url = ProductActivity.clean(r.url);
+        Product existing = ProductStore.findByUrl(this, url);
+        if (existing != null) {
+            ProductStore.delete(this, existing.id);
+            Toast.makeText(this, "Nu mai urmăresc acest produs.", Toast.LENGTH_SHORT).show();
+        } else {
+            Product p = new Product();
+            p.id = UUID.randomUUID().toString();
+            p.url = url;
+            p.addedAt = System.currentTimeMillis();
+            p.title = r.title;
+            p.store = WebFetcher.hostOf(url);
+            p.imageUrl = r.imageUrl;
+            p.oldPrice = r.oldPrice;
+            p.recordPrice(r.price, System.currentTimeMillis());
+            if (!r.store.aggregator) {
+                p.safetyLevel = SafetyChecker.LEVEL_OK;
+                p.safetySummary = "✓ Magazin mare și cunoscut în România (" + r.store.domain + ")";
+            }
+            ProductStore.upsert(this, p);
+            PriceCheckJobService.schedule(this);
+            Toast.makeText(this, "Urmăresc prețul. Te anunț când scade.", Toast.LENGTH_SHORT).show();
+        }
+        resultsAdapter.notifyDataSetChanged();
+    }
+
+    private class ResultsAdapter extends BaseAdapter {
+        @Override
+        public int getCount() {
+            return shown.size();
+        }
+
+        @Override
+        public Object getItem(int i) {
+            return shown.get(i);
+        }
+
+        @Override
+        public long getItemId(int i) {
+            return i;
+        }
+
+        @Override
+        public View getView(int i, View convert, ViewGroup parent) {
+            Holder h = convert != null ? (Holder) convert.getTag() : new Holder(MainActivity.this);
+            final SearchResult r = shown.get(i);
+            ImageLoader.load(h.img, r.imageUrl);
+            h.title.setText(r.title);
+            h.price.setText((r.priceIsFrom ? "de la " : "") + Notifier.money(r.price, "RON"));
+            if (r.oldPrice > r.price) {
+                h.old.setVisibility(View.VISIBLE);
+                h.old.setText(Notifier.money(r.oldPrice, "RON"));
+                int pct = (int) Math.round((r.oldPrice - r.price) * 100 / r.oldPrice);
+                h.badge2.setVisibility(pct >= 3 ? View.VISIBLE : View.GONE);
+                h.badge2.setText("−" + pct + "%");
+            } else {
+                h.old.setVisibility(View.GONE);
+                h.badge2.setVisibility(View.GONE);
+            }
+            String store = r.store.aggregator ? r.store.name + " · compară magazine" : r.store.name;
+            h.meta.setText((r.store.aggregator ? "⚪ " : "🟢 ") + store
+                    + (Boolean.FALSE.equals(r.inStock) ? "  ·  stoc epuizat" : ""));
+            h.badge.setVisibility(i == 0 ? View.VISIBLE : View.GONE);
+            boolean isTracked = ProductStore.findByUrl(MainActivity.this, ProductActivity.clean(r.url)) != null;
+            h.bell.setText(isTracked ? "🔔" : "🔕");
+            h.bell.setAlpha(isTracked ? 1f : 0.55f);
+            h.bell.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    quickTrack(r);
+                }
+            });
+            return h.root;
+        }
+    }
+
+    /** Un rând de rezultat: poză, titlu, preț, magazin, clopoțel. */
+    private static class Holder {
+        final LinearLayout root;
+        final ImageView img;
+        final TextView title, price, old, meta, badge, badge2, bell;
+
+        Holder(Context c) {
+            root = new LinearLayout(c);
+            root.setTag(this);
+            LinearLayout card = new LinearLayout(c);
+            card.setBackground(Ui.pressable(c, Color.WHITE, 14));
+            card.setPadding(Ui.dp(c, 12), Ui.dp(c, 12), Ui.dp(c, 6), Ui.dp(c, 12));
+            card.setDuplicateParentStateEnabled(true);
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-1, -2);
+            clp.setMargins(Ui.dp(c, 12), Ui.dp(c, 5), Ui.dp(c, 12), Ui.dp(c, 5));
+            root.addView(card, clp);
+
+            img = Ui.thumb(c, 84);
+            card.addView(img);
+
+            LinearLayout col = new LinearLayout(c);
+            col.setOrientation(LinearLayout.VERTICAL);
+            col.setPadding(Ui.dp(c, 12), 0, Ui.dp(c, 4), 0);
+            badge = Ui.chip(c, "CEL MAI MIC PREȚ", Ui.GREEN, Ui.GREEN_BG);
+            badge.setTextSize(10);
+            badge.setPadding(Ui.dp(c, 8), Ui.dp(c, 2), Ui.dp(c, 8), Ui.dp(c, 2));
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(-2, -2);
+            blp.bottomMargin = Ui.dp(c, 4);
+            col.addView(badge, blp);
+            title = Ui.ellipsize(Ui.text(c, "", 14, Ui.TEXT, false), 2);
+            col.addView(title);
+            LinearLayout pr = new LinearLayout(c);
+            pr.setGravity(Gravity.CENTER_VERTICAL);
+            pr.setPadding(0, Ui.dp(c, 4), 0, 0);
+            price = Ui.text(c, "", 18, Ui.PRIMARY, true);
+            pr.addView(price);
+            old = Ui.text(c, "", 12, Ui.MUTED, false);
+            Ui.strike(old);
+            old.setPadding(Ui.dp(c, 8), 0, 0, 0);
+            pr.addView(old);
+            badge2 = Ui.chip(c, "", Color.WHITE, Ui.RED);
+            badge2.setTextSize(10);
+            badge2.setPadding(Ui.dp(c, 6), Ui.dp(c, 1), Ui.dp(c, 6), Ui.dp(c, 1));
+            LinearLayout.LayoutParams b2 = new LinearLayout.LayoutParams(-2, -2);
+            b2.leftMargin = Ui.dp(c, 6);
+            pr.addView(badge2, b2);
+            col.addView(pr);
+            meta = Ui.ellipsize(Ui.text(c, "", 12, Ui.MUTED, false), 1);
+            col.addView(meta);
+            card.addView(col, Ui.lpWeight());
+
+            bell = Ui.text(c, "🔕", 20, Ui.TEXT, false);
+            bell.setGravity(Gravity.CENTER);
+            bell.setBackground(Ui.pressable(c, Color.TRANSPARENT, 22));
+            bell.setClickable(true);
+            card.addView(bell, new LinearLayout.LayoutParams(Ui.dp(c, 44), Ui.dp(c, 44)));
+        }
+    }
+
+    /* ======================= pagina Urmărite ======================= */
+
+    private View buildTrackedPage() {
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setBackgroundColor(Ui.BG);
+        page.setClickable(true);
+
+        LinearLayout head = new LinearLayout(this);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.setPadding(Ui.dp(this, 16), Ui.dp(this, 12), Ui.dp(this, 12), Ui.dp(this, 6));
+        trackedHeader = Ui.text(this, "", 13, Ui.MUTED, false);
+        head.addView(trackedHeader, Ui.lpWeight());
+        TextView check = Ui.chip(this, "↻ Verifică acum", Ui.PRIMARY, Color.parseColor("#E3ECFA"));
+        check.setClickable(true);
+        check.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                checkNow();
+            }
+        });
+        head.addView(check);
+        page.addView(head);
+
+        FrameLayout area = new FrameLayout(this);
+        ListView list = new ListView(this);
+        list.setDivider(null);
+        list.setDividerHeight(0);
+        trackedAdapter = new TrackedAdapter();
+        list.setAdapter(trackedAdapter);
+        list.setOnItemClickListener(new AdapterView.OnItemClickListener() {
+            @Override
+            public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
+                Product p = tracked.get(position);
+                openUrl(p.url, p.title, p.currentPrice, p.imageUrl);
+            }
+        });
+        list.setOnItemLongClickListener(new AdapterView.OnItemLongClickListener() {
+            @Override
+            public boolean onItemLongClick(AdapterView<?> parent, View view, int position, long id) {
+                productMenu(tracked.get(position));
+                return true;
+            }
+        });
+        area.addView(list);
+        TextView empty = Ui.text(this, "Nu urmărești încă niciun produs.\n\nCaută un produs și apasă 🔕 lângă o ofertă sau „Urmărește prețul” pe pagina produsului. Te anunț când se ieftinește.",
+                15, Ui.MUTED, false);
+        empty.setGravity(Gravity.CENTER);
+        empty.setPadding(Ui.dp(this, 32), 0, Ui.dp(this, 32), Ui.dp(this, 60));
+        area.addView(empty, new FrameLayout.LayoutParams(-1, -1));
+        list.setEmptyView(empty);
+        page.addView(area, new LinearLayout.LayoutParams(-1, 0, 1f));
+        return page;
+    }
+
+    private void refreshTracked() {
+        tracked.clear();
+        tracked.addAll(ProductStore.load(this));
+        if (trackedAdapter != null) trackedAdapter.notifyDataSetChanged();
+        if (trackedHeader != null) {
+            long last = 0;
+            for (Product p : tracked) last = Math.max(last, p.lastChecked);
+            trackedHeader.setText(tracked.isEmpty() ? "" : tracked.size() + " produse · verific la "
+                    + PriceCheckJobService.getIntervalHours(this) + " ore"
+                    + (last > 0 ? " · ultima: " + DateUtils.getRelativeTimeSpanString(last, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS) : ""));
+        }
     }
 
     private void checkNow() {
         if (checking) return;
-        if (items.isEmpty()) {
-            Toast.makeText(this, "Adaugă întâi un produs.", Toast.LENGTH_SHORT).show();
+        if (tracked.isEmpty()) {
+            Toast.makeText(this, "Nu urmărești încă niciun produs.", Toast.LENGTH_SHORT).show();
             return;
         }
         checking = true;
-        Toast.makeText(this, "Verific " + items.size() + " produse…", Toast.LENGTH_SHORT).show();
+        trackedHeader.setText("Verific " + tracked.size() + " produse…");
         Executors.newSingleThreadExecutor().execute(new Runnable() {
             @Override
             public void run() {
@@ -172,98 +701,47 @@ public class MainActivity extends Activity {
                     @Override
                     public void run() {
                         checking = false;
-                        refresh();
-                        Toast.makeText(MainActivity.this,
-                                drops == 0 ? "Gata. Nicio scădere de preț acum." : "Gata. " + drops + " produse s-au ieftinit!",
-                                Toast.LENGTH_LONG).show();
+                        refreshTracked();
+                        Toast.makeText(MainActivity.this, drops == 0 ? "Gata. Niciun preț nu a scăzut acum."
+                                : "Gata. " + drops + " produse s-au ieftinit!", Toast.LENGTH_LONG).show();
                     }
                 });
             }
         });
     }
 
-    private void chooseInterval() {
-        final int[] hours = {1, 2, 4, 8, 12, 24};
-        String[] labels = {"La fiecare oră", "La 2 ore", "La 4 ore", "La 8 ore", "La 12 ore", "O dată pe zi"};
-        int current = PriceCheckJobService.getIntervalHours(this);
-        int sel = 2;
-        for (int i = 0; i < hours.length; i++) if (hours[i] == current) sel = i;
-        new AlertDialog.Builder(this)
-                .setTitle("Cât de des verific prețurile")
-                .setSingleChoiceItems(labels, sel, new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface d, int which) {
-                        PriceCheckJobService.setIntervalHours(MainActivity.this, hours[which]);
-                        d.dismiss();
-                    }
-                })
-                .show();
-    }
-
-    private void showAbout() {
-        new AlertDialog.Builder(this)
-                .setTitle("Cum funcționează")
-                .setMessage("• Aplicația verifică singură prețurile în fundal, la intervalul ales, și îți trimite notificare când scad.\n\n"
-                        + "• Totul rămâne pe telefonul tău; nu există cont și nici server.\n\n"
-                        + "• Verificarea siguranței se uită după: HTTPS, vechimea domeniului, CUI și Reg. Com., trimiterea la ANPC și SOL, politica de retur, nume care imită magazine cunoscute. Nu e o garanție. La magazine necunoscute, plătește ramburs sau cu un card virtual.\n\n"
-                        + "• Pe eMAG, verifică și cine vinde efectiv produsul (eMAG sau un partener din marketplace).\n\n"
-                        + "• Dacă telefonul oprește aplicația în fundal, setează bateria pentru Preț Alert pe „Fără restricții”.")
-                .setPositiveButton("OK", null)
-                .show();
-    }
-
-    private void showProductMenu(final Product p) {
-        String[] actions = {"Deschide în magazin", "Compară pe Compari.ro", "Setează prețul dorit",
-                "Raport de siguranță", "Istoric preț", "Nu mai urmări"};
+    private void productMenu(final Product p) {
         new AlertDialog.Builder(this)
                 .setTitle(Notifier.shortTitle(p.title, 70))
-                .setItems(actions, new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface d, int which) {
-                        switch (which) {
-                            case 0:
-                                open(p.url);
-                                break;
-                            case 1:
-                                try {
-                                    open("https://www.compari.ro/CategorySearch.php?st="
-                                            + URLEncoder.encode(searchTerms(p.title), "UTF-8"));
-                                } catch (Exception ignored) {
+                .setItems(new String[]{"Deschide", "Setează prețul dorit", "Istoric preț", "Raport de siguranță", "Nu mai urmări"},
+                        new DialogInterface.OnClickListener() {
+                            @Override
+                            public void onClick(DialogInterface d, int which) {
+                                switch (which) {
+                                    case 0:
+                                        openUrl(p.url, p.title, p.currentPrice, p.imageUrl);
+                                        break;
+                                    case 1:
+                                        setTarget(p);
+                                        break;
+                                    case 2:
+                                        showHistory(p);
+                                        break;
+                                    case 3:
+                                        new AlertDialog.Builder(MainActivity.this)
+                                                .setTitle(SafetyChecker.emojiFor(p.safetyLevel) + " " + SafetyChecker.labelFor(p.safetyLevel))
+                                                .setMessage(p.store + "\n\n" + (p.safetySummary != null ? p.safetySummary
+                                                        : "Deschide produsul ca să verific magazinul."))
+                                                .setPositiveButton("OK", null).show();
+                                        break;
+                                    case 4:
+                                        ProductStore.delete(MainActivity.this, p.id);
+                                        refreshTracked();
+                                        break;
                                 }
-                                break;
-                            case 2:
-                                setTarget(p);
-                                break;
-                            case 3:
-                                new AlertDialog.Builder(MainActivity.this)
-                                        .setTitle(SafetyChecker.emojiFor(p.safetyLevel) + " " + SafetyChecker.labelFor(p.safetyLevel))
-                                        .setMessage(p.store + "\n\n" + (p.safetySummary != null ? p.safetySummary : "—"))
-                                        .setPositiveButton("OK", null).show();
-                                break;
-                            case 4:
-                                showHistory(p);
-                                break;
-                            case 5:
-                                ProductStore.delete(MainActivity.this, p.id);
-                                refresh();
-                                break;
-                        }
-                    }
-                })
+                            }
+                        })
                 .show();
-    }
-
-    /** Primele cuvinte din titlu, fără detalii de culoare/variantă. */
-    private static String searchTerms(String title) {
-        if (title == null) return "";
-        String t = title.split("[,(|]")[0].trim();
-        String[] w = t.split("\\s+");
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < Math.min(w.length, 7); i++) {
-            if (sb.length() > 0) sb.append(' ');
-            sb.append(w[i]);
-        }
-        return sb.toString();
     }
 
     private void setTarget(final Product p) {
@@ -272,7 +750,7 @@ public class MainActivity extends Activity {
         if (p.targetPrice > 0) input.setText(String.valueOf((int) p.targetPrice));
         input.setHint("lei");
         FrameLayout wrap = new FrameLayout(this);
-        wrap.setPadding(dp(20), dp(8), dp(20), 0);
+        wrap.setPadding(Ui.dp(this, 20), Ui.dp(this, 8), Ui.dp(this, 20), 0);
         wrap.addView(input);
         new AlertDialog.Builder(this)
                 .setTitle("Anunță-mă când ajunge sub")
@@ -282,7 +760,7 @@ public class MainActivity extends Activity {
                     public void onClick(DialogInterface d, int w) {
                         p.targetPrice = -1;
                         ProductStore.upsert(MainActivity.this, p);
-                        refresh();
+                        refreshTracked();
                     }
                 })
                 .setPositiveButton("Salvează", new DialogInterface.OnClickListener() {
@@ -291,7 +769,7 @@ public class MainActivity extends Activity {
                         double v = PriceParser.parseNumber(input.getText().toString());
                         p.targetPrice = v > 0 ? v : -1;
                         ProductStore.upsert(MainActivity.this, p);
-                        refresh();
+                        refreshTracked();
                     }
                 })
                 .show();
@@ -307,33 +785,21 @@ public class MainActivity extends Activity {
         }
         new AlertDialog.Builder(this)
                 .setTitle("Istoric preț")
-                .setMessage(sb.length() == 0 ? "Încă nu există." : "Cel mai mic: "
+                .setMessage(sb.length() == 0 ? "Încă nu există." : "Cel mai mic preț văzut: "
                         + Notifier.money(p.lowestPrice, p.currency) + "\n\n" + sb.toString().trim())
                 .setPositiveButton("OK", null)
                 .show();
     }
 
-    private void open(String url) {
-        try {
-            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
-        } catch (Exception e) {
-            Toast.makeText(this, "Nu am putut deschide linkul.", Toast.LENGTH_SHORT).show();
-        }
-    }
-
-    private int dp(int v) {
-        return Math.round(v * getResources().getDisplayMetrics().density);
-    }
-
-    private class Adapter extends BaseAdapter {
+    private class TrackedAdapter extends BaseAdapter {
         @Override
         public int getCount() {
-            return items.size();
+            return tracked.size();
         }
 
         @Override
         public Object getItem(int i) {
-            return items.get(i);
+            return tracked.get(i);
         }
 
         @Override
@@ -343,61 +809,148 @@ public class MainActivity extends Activity {
 
         @Override
         public View getView(int i, View convert, ViewGroup parent) {
-            Product p = items.get(i);
-            LinearLayout row = new LinearLayout(MainActivity.this);
-            row.setOrientation(LinearLayout.VERTICAL);
-            row.setPadding(dp(16), dp(12), dp(16), dp(12));
-
-            TextView title = new TextView(MainActivity.this);
-            title.setText(p.title);
-            title.setTextSize(15);
-            title.setMaxLines(2);
-            title.setTypeface(Typeface.DEFAULT_BOLD);
-            row.addView(title);
-
-            LinearLayout line = new LinearLayout(MainActivity.this);
-            line.setOrientation(LinearLayout.HORIZONTAL);
-            line.setGravity(Gravity.CENTER_VERTICAL);
-            TextView price = new TextView(MainActivity.this);
-            price.setText(p.currentPrice > 0 ? Notifier.money(p.currentPrice, p.currency) : "—");
-            price.setTextSize(20);
-            price.setTypeface(Typeface.DEFAULT_BOLD);
-            price.setTextColor(Color.parseColor("#1E5BB8"));
-            line.addView(price);
-
-            TextView change = new TextView(MainActivity.this);
-            change.setTextSize(13);
-            change.setPadding(dp(10), 0, 0, 0);
-            if (p.initialPrice > 0 && p.currentPrice > 0 && p.currentPrice != p.initialPrice) {
+            Holder h = convert != null ? (Holder) convert.getTag() : new Holder(MainActivity.this);
+            final Product p = tracked.get(i);
+            ImageLoader.load(h.img, p.imageUrl);
+            h.title.setText(p.title);
+            h.price.setText(p.currentPrice > 0 ? Notifier.money(p.currentPrice, p.currency) : "—");
+            h.old.setVisibility(View.GONE);
+            h.badge.setVisibility(View.GONE);
+            if (p.initialPrice > 0 && p.currentPrice > 0 && Math.abs(p.currentPrice - p.initialPrice) >= 1) {
                 double diff = p.currentPrice - p.initialPrice;
                 int pct = (int) Math.round(Math.abs(diff) * 100 / p.initialPrice);
-                change.setText((diff < 0 ? "▼ " : "▲ ") + pct + "% față de când l-ai adăugat");
-                change.setTextColor(Color.parseColor(diff < 0 ? "#2B8A3E" : "#C92A2A"));
+                h.badge2.setVisibility(View.VISIBLE);
+                h.badge2.setText((diff < 0 ? "▼ " : "▲ ") + pct + "%");
+                h.badge2.setBackground(Ui.round(MainActivity.this, diff < 0 ? Ui.GREEN : Ui.RED, 14));
+            } else {
+                h.badge2.setVisibility(View.GONE);
             }
-            line.addView(change);
-            row.addView(line);
-
             StringBuilder meta = new StringBuilder();
-            meta.append(SafetyChecker.emojiFor(p.safetyLevel)).append(' ').append(p.store);
-            if (p.targetPrice > 0) meta.append("  ·  țintă ").append(Notifier.money(p.targetPrice, p.currency));
-            if (p.lastChecked > 0) {
-                meta.append("  ·  ").append(DateUtils.getRelativeTimeSpanString(p.lastChecked,
-                        System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS));
-            }
-            TextView m = new TextView(MainActivity.this);
-            m.setText(meta);
-            m.setTextSize(12);
-            m.setTextColor(Color.GRAY);
-            row.addView(m);
-
-            if (p.lastError != null) {
-                TextView e = new TextView(MainActivity.this);
-                e.setText("⚠ " + p.lastError);
-                e.setTextSize(12);
-                e.setTextColor(Color.parseColor("#C92A2A"));
-                row.addView(e);
-            }
-            return row;
+            meta.append(SafetyChecker.emojiFor(p.safetyLevel)).append(' ').append(Store.nameForHost(p.store));
+            if (p.targetPrice > 0) meta.append(" · țintă ").append(Notifier.money(p.targetPrice, p.currency));
+            if (p.lastError != null) meta.append(" · ⚠ ").append(p.lastError);
+            h.meta.setText(meta);
+            h.meta.setTextColor(p.lastError != null ? Ui.RED : Ui.MUTED);
+            h.bell.setText("⋮");
+            h.bell.setAlpha(1f);
+            h.bell.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    productMenu(p);
+                }
+            });
+            return h.root;
         }
+    }
+
+    /* ======================= meniu și setări ======================= */
+
+    private void showMainMenu(View anchor) {
+        PopupMenu m = new PopupMenu(this, anchor);
+        m.getMenu().add(0, 1, 0, "Magazine în care caut");
+        m.getMenu().add(0, 2, 1, "Cât de des verific prețurile");
+        m.getMenu().add(0, 3, 2, "Cum funcționează");
+        m.setOnMenuItemClickListener(new PopupMenu.OnMenuItemClickListener() {
+            @Override
+            public boolean onMenuItemClick(android.view.MenuItem item) {
+                if (item.getItemId() == 1) chooseStores();
+                else if (item.getItemId() == 2) chooseInterval();
+                else showAbout();
+                return true;
+            }
+        });
+        m.show();
+    }
+
+    private void chooseStores() {
+        final List<Store> all = Store.ALL;
+        String[] names = new String[all.size()];
+        final boolean[] on = new boolean[all.size()];
+        for (int i = 0; i < all.size(); i++) {
+            names[i] = all.get(i).name + (all.get(i).aggregator ? " (comparator: sute de magazine)" : "");
+            on[i] = Store.isEnabled(this, all.get(i));
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Magazine în care caut")
+                .setMultiChoiceItems(names, on, new DialogInterface.OnMultiChoiceClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int which, boolean isChecked) {
+                        on[which] = isChecked;
+                    }
+                })
+                .setPositiveButton("Salvează", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int w) {
+                        for (int i = 0; i < all.size(); i++) Store.setEnabled(MainActivity.this, all.get(i), on[i]);
+                    }
+                })
+                .setNegativeButton("Anulează", null)
+                .show();
+    }
+
+    private void chooseInterval() {
+        final int[] hours = {1, 2, 4, 8, 12, 24};
+        String[] labels = {"La fiecare oră", "La 2 ore", "La 4 ore", "La 8 ore", "La 12 ore", "O dată pe zi"};
+        int current = PriceCheckJobService.getIntervalHours(this);
+        int sel = 2;
+        for (int i = 0; i < hours.length; i++) if (hours[i] == current) sel = i;
+        new AlertDialog.Builder(this)
+                .setTitle("Cât de des verific prețurile")
+                .setSingleChoiceItems(labels, sel, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int which) {
+                        PriceCheckJobService.setIntervalHours(MainActivity.this, hours[which]);
+                        refreshTracked();
+                        d.dismiss();
+                    }
+                })
+                .show();
+    }
+
+    private void showAbout() {
+        new AlertDialog.Builder(this)
+                .setTitle("Cum funcționează")
+                .setMessage("• Caută: scrii produsul, iar eu caut în paralel în magazinele bifate și ordonez ofertele după preț. Accesoriile (huse, folii, cabluri) sunt ascunse; le poți afișa.\n\n"
+                        + "• Apasă pe o ofertă ca s-o deschizi aici, în aplicație. Jos vezi prețul și dacă magazinul e sigur.\n\n"
+                        + "• 🔕 / Urmărește prețul: verific prețul în fundal și îți trimit notificare când scade.\n\n"
+                        + "• Siguranța: HTTPS, vechimea domeniului, CUI și Reg. Com., trimiterea la ANPC și SOL, politica de retur, nume care imită magazine cunoscute. Nu e o garanție. Pe eMAG, verifică și cine vinde efectiv (eMAG sau un partener).\n\n"
+                        + "• Dacă un magazin arată „⚠ verificare”, apasă pe el și treci o dată de verificarea anti-robot.\n\n"
+                        + "• Pe Motorola: Setări → Aplicații → Preț Alert → Baterie → Fără restricții, ca verificările din fundal să ruleze.\n\n"
+                        + "• Totul rămâne pe telefon. Nu ai nevoie de cont.")
+                .setPositiveButton("OK", null)
+                .show();
+    }
+
+    private void hideKeyboard() {
+        InputMethodManager imm = getSystemService(InputMethodManager.class);
+        if (imm != null && searchBox != null) imm.hideSoftInputFromWindow(searchBox.getWindowToken(), 0);
+        if (searchBox != null) searchBox.clearFocus();
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (trackedPage.getVisibility() == View.VISIBLE) {
+            selectTab(0);
+        } else if (query != null) {
+            cancelSearch();
+            query = null;
+            rawResults.clear();
+            shown.clear();
+            resultsAdapter.notifyDataSetChanged();
+            statusScroll.setVisibility(View.GONE);
+            accessoryToggle.setVisibility(View.GONE);
+            summary.setText("");
+            searchBox.setText("");
+            intro.setVisibility(View.VISIBLE);
+        } else {
+            super.onBackPressed();
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        cancelSearch();
+        for (WebView w : workers) w.destroy();
+        super.onDestroy();
     }
 }

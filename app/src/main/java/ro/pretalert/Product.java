@@ -14,6 +14,8 @@ public class Product {
     public String title;
     public String store;          // domeniul, ex. emag.ro
     public String currency = "RON";
+    public String imageUrl;
+    public double oldPrice = -1;   // preț tăiat afișat de magazin
 
     public double currentPrice = -1;
     public double initialPrice = -1;
@@ -49,6 +51,8 @@ public class Product {
         o.put("title", title);
         o.put("store", store);
         o.put("currency", currency);
+        o.put("imageUrl", imageUrl);
+        o.put("oldPrice", oldPrice);
         o.put("currentPrice", currentPrice);
         o.put("initialPrice", initialPrice);
         o.put("lowestPrice", lowestPrice);
@@ -76,6 +80,8 @@ public class Product {
         p.title = o.optString("title");
         p.store = o.optString("store");
         p.currency = o.optString("currency", "RON");
+        p.imageUrl = o.isNull("imageUrl") ? null : o.optString("imageUrl", null);
+        p.oldPrice = o.optDouble("oldPrice", -1);
         p.currentPrice = o.optDouble("currentPrice", -1);
         p.initialPrice = o.optDouble("initialPrice", -1);
         p.lowestPrice = o.optDouble("lowestPrice", -1);

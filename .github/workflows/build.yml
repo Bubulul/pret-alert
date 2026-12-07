@@ -3,7 +3,7 @@ name: Construiește APK
 on:
   push:
     branches: [main]
-    paths-ignore: ['.github/workflows/probe.yml']
+    paths-ignore: ['.github/workflows/probe.yml', '.github/workflows/livetest.yml']
   workflow_dispatch:
 
 permissions:
@@ -32,7 +32,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cp app/build/outputs/apk/debug/app-debug.apk PretAlert.apk
-          TAG="v1.0.${{ github.run_number }}"
+          TAG="v2.0.${{ github.run_number }}"
           gh release create "$TAG" PretAlert.apk \
             --title "Preț Alert $TAG" \
             --notes "Descarcă PretAlert.apk de mai jos și deschide-l pe telefon." \

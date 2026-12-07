@@ -1,0 +1,96 @@
+name: Test pe magazinele reale
+
+on:
+  workflow_dispatch:
+    inputs:
+      query:
+        description: Termen de căutare
+        default: iphone 15
+
+permissions:
+  contents: write
+
+jobs:
+  live:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Instalează browserul
+        run: |
+          pip install playwright==1.48.0
+          python -m playwright install --with-deps chromium
+      - name: Caută în magazine
+        env:
+          Q: ${{ github.event.inputs.query }}
+        run: |
+          mkdir -p live
+          cat > live.py <<'EOF'
+          import json, os, urllib.parse
+          from playwright.sync_api import sync_playwright
+          q = os.environ['Q']
+          qp = urllib.parse.quote_plus(q); qe = urllib.parse.quote(q)
+          stores = {
+            'emag': f'https://www.emag.ro/search/{qe}',
+            'altex': f'https://altex.ro/cauta/?q={qp}',
+            'mediagalaxy': f'https://mediagalaxy.ro/cauta/?q={qp}',
+            'flanco': f'https://www.flanco.ro/catalogsearch/result/?q={qp}',
+            'cel': f'https://www.cel.ro/cauta/{qp}/',
+            'pcgarage': f'https://www.pcgarage.ro/cauta/{qp}/',
+            'evomag': f'https://www.evomag.ro/?sn.q={qp}',
+            'vexio': f'https://www.vexio.ro/search/?q={qp}',
+            'compari': f'https://www.compari.ro/CategorySearch.php?st={qp}',
+          }
+          js = open('app/src/main/assets/extract.js').read()
+          out = {}
+          with sync_playwright() as p:
+              b = p.chromium.launch()
+              ctx = b.new_context(**p.devices['Pixel 7'], locale='ro-RO')
+              for name, url in stores.items():
+                  pg = ctx.new_page()
+                  res = {'url': url}
+                  try:
+                      r = pg.goto(url, timeout=40000, wait_until='domcontentloaded')
+                      res['http'] = r.status if r else None
+                      best = None
+                      for i in range(14):
+                          pg.wait_for_timeout(1000)
+                          if i == 3:
+                              pg.evaluate("window.scrollTo(0, Math.min(document.body.scrollHeight*0.5, 4000))")
+                          pg.add_script_tag(content=js)
+                          v = pg.evaluate(f"__pa.search({json.dumps(q)})")
+                          best = v
+                          if v['state'] == 'ok' and i >= 4: break
+                      res['state'] = best['state']; res['title'] = best.get('title')
+                      res['items'] = best['items'][:12]
+                      # pagina primului produs
+                      if best['items']:
+                          pp = ctx.new_page()
+                          pp.goto(best['items'][0]['url'], timeout=40000, wait_until='domcontentloaded')
+                          pp.wait_for_timeout(5000)
+                          pp.add_script_tag(content=js)
+                          res['product'] = pp.evaluate("__pa.product()")
+                          pp.close()
+                      pg.screenshot(path=f'live/{name}.png')
+                      open(f'live/{name}.html', 'w').write(pg.content())
+                  except Exception as e:
+                      res['error'] = str(e)[:300]
+                  out[name] = res
+                  pg.close()
+                  print(name, res.get('http'), res.get('state'), len(res.get('items', [])), res.get('error', ''))
+              b.close()
+          json.dump(out, open('live/results.json', 'w'), ensure_ascii=False, indent=1)
+          EOF
+          python live.py
+      - name: Salvează rezultatele
+        if: always()
+        run: |
+          git config user.name "test-bot"
+          git config user.email "test-bot@users.noreply.github.com"
+          git checkout --orphan live-results
+          git rm -rq --cached . || true
+          git add -f live
+          git commit -qm "Rezultate test live"
+          git push -f origin live-results
