@@ -228,7 +228,7 @@
 
   function challengeState() {
     var t = (document.title || '') + ' ' + ((document.body && document.body.innerText) || '').slice(0, 600);
-    if (/captcha|just a moment|attention required|verify you are|un moment|trafic neobi[sș]nuit|access denied|checking your browser/i.test(t)) return 'challenge';
+    if (/captcha|just a moment|attention required|verify you are|un moment|trafic neobi[sș]nuit|access denied|checking your browser|[iî]nainte de a continua|before you continue/i.test(t)) return 'challenge';
     return null;
   }
 
@@ -258,8 +258,9 @@
       seen[key] = 1;
       var text = groups[j].card.textContent || '';
       var stock = /stoc epuizat|indisponibil|nu este [îi]n stoc|out of stock/i.test(text) ? false : null;
+      var sm = /\b([a-z0-9][a-z0-9-]{1,40}\.(?:ro|com|eu|net|shop|store|online))\b/i.exec(text);
       items.push({ title: tl.title, url: tl.url, price: p.price, old: p.old, img: imgOf(groups[j].card), stock: stock,
-                   from: /\bde la\b/i.test(text) });
+                   from: /\bde la\b/i.test(text), seller: sm ? sm[1].toLowerCase() : null });
       if (items.length >= 40) break;
     }
     return { state: items.length ? 'ok' : (ch || 'empty'), items: items, title: document.title, url: location.href };
@@ -355,5 +356,41 @@
     return t + '\n' + links.join('\n');
   }
 
-  window.__pa = { search: search, product: product, safetyText: safetyText, parsePrice: parsePrice };
+  /** Găsește adresa de căutare a unui magazin necunoscut, din caseta lui de căutare. */
+  function searchForm() {
+    var MARK = 'PAQUERYPA';
+    var sel = 'input[type=search],input[name=q],input[name=s],input[name=search],input[name=query],input[name=keyword],' +
+      'input[name=keywords],input[name=term],input[name=text],input[name=searchword],input[name=search_query],' +
+      'input[name="sn.q"],input[name=k],input[name=cauta],input[name=searchTerm],input[name=filter_name],input[name=phrase]';
+    var inputs = document.querySelectorAll(sel);
+    for (var i = 0; i < inputs.length; i++) {
+      var inp = inputs[i], f = inp.form;
+      if (!inp.name || !f) continue;
+      if ((f.getAttribute('method') || 'get').toLowerCase() !== 'get') continue;
+      try {
+        var u = new URL(f.getAttribute('action') || location.pathname, location.href);
+        if (u.hostname.replace(/^www\./, '') !== location.hostname.replace(/^www\./, '')) continue;
+        var hidden = f.querySelectorAll('input[type=hidden][name]');
+        for (var h = 0; h < hidden.length; h++) u.searchParams.set(hidden[h].name, hidden[h].value);
+        u.searchParams.set(inp.name, MARK);
+        return { state: 'ok', price: 1, template: u.href.replace(MARK, '{q}'), how: 'form' };
+      } catch (e) {}
+    }
+    // Fără formular: platforma magazinului are o adresă de căutare standard.
+    var html = document.documentElement.innerHTML.slice(0, 400000);
+    var base = location.origin;
+    var t = null, how = null;
+    if (window.Shopify) { t = '/search?type=product&q={q}'; how = 'shopify'; }
+    else if (/Magento|mage\/cookies|catalogsearch/i.test(html)) { t = '/catalogsearch/result/?q={q}'; how = 'magento'; }
+    else if (window.prestashop || /prestashop/i.test(html)) { t = '/index.php?controller=search&s={q}'; how = 'prestashop'; }
+    else if (/woocommerce|wp-content/i.test(html)) { t = '/?s={q}&post_type=product'; how = 'woocommerce'; }
+    else if (/route=product\/search|catalog\/view\/theme/i.test(html)) { t = '/index.php?route=product/search&search={q}'; how = 'opencart'; }
+    else if (/gomag/i.test(html)) { t = '/search?q={q}'; how = 'gomag'; }
+    else if (/merchantpro/i.test(html)) { t = '/search?q={q}'; how = 'merchantpro'; }
+    if (t) return { state: 'ok', price: 1, template: base + t, how: how };
+    if (!document.body) return { state: 'loading', price: -1 };
+    return { state: 'empty', price: -1, template: base + '/search?q={q}', how: 'guess' };
+  }
+
+  window.__pa = { search: search, product: product, safetyText: safetyText, parsePrice: parsePrice, searchForm: searchForm };
 })();

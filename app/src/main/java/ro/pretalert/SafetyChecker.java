@@ -91,7 +91,7 @@ public final class SafetyChecker {
         String domain = WebFetcher.registrableDomain(host);
         int score = 50;
 
-        boolean known = KNOWN.contains(domain);
+        boolean known = KNOWN.contains(domain) || Store.isListed(domain);
         if (known) {
             score += 40;
             r.good.add("Magazin mare și cunoscut în România (" + domain + ")");
@@ -193,6 +193,41 @@ public final class SafetyChecker {
         else if (r.score >= 45) r.level = LEVEL_WARN;
         else r.level = LEVEL_RISK;
         return r;
+    }
+
+    private static final java.util.Map<String, String> QUICK = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** Nivelul deja aflat pentru un magazin (fără rețea), sau null. */
+    public static String cachedLevel(String host) {
+        if (host == null || host.isEmpty()) return null;
+        String d = WebFetcher.registrableDomain(host);
+        if (KNOWN.contains(d) || Store.isListed(d)) return LEVEL_OK;
+        return QUICK.get(d);
+    }
+
+    /**
+     * Verificare rapidă a unui magazin după nume și vechimea domeniului, fără să-i
+     * deschid pagina. Pentru lista de rezultate; verificarea completă se face la deschidere.
+     * Face o cerere de rețea: nu pe firul principal.
+     */
+    public static String quickLevel(String host) {
+        String cached = cachedLevel(host);
+        if (cached != null) return cached;
+        String domain = WebFetcher.registrableDomain(host);
+        String name = domain.contains(".") ? domain.substring(0, domain.indexOf('.')) : domain;
+        String level = LEVEL_WARN;
+        for (String b : BRANDS) {
+            if (name.contains(b) && !name.equals(b)) level = LEVEL_RISK;
+        }
+        String tld = domain.substring(domain.lastIndexOf('.') + 1);
+        if (LEVEL_WARN.equals(level)) {
+            long age = domainAgeDays(domain);
+            if (age >= 0 && age < 180) level = LEVEL_RISK;
+            else if (RISKY_TLDS.contains(tld) && (age < 0 || age < 730)) level = LEVEL_RISK;
+            else if (age >= 1825 && !RISKY_TLDS.contains(tld)) level = LEVEL_OK;
+        }
+        QUICK.put(domain, level);
+        return level;
     }
 
     /** Vechimea domeniului din registrul public RDAP; -1 dacă nu se poate afla. */

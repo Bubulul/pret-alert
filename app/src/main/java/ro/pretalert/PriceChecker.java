@@ -102,7 +102,7 @@ public final class PriceChecker {
     static void compareStores(Context ctx, Product p, long now) {
         String q = p.query != null && !p.query.isEmpty() ? p.query : SearchResult.queryFromTitle(p.title);
         if (q.length() < 3) return;
-        List<SearchResult> raw = SearchRunner.searchBlocking(ctx, q, Store.enabled(ctx));
+        List<SearchResult> raw = SearchRunner.searchBlocking(ctx, q, Store.forQuery(ctx, q));
         if (raw.isEmpty()) return;
         List<SearchResult> ranked = SearchResult.rank(raw, q, false);
         JSONArray offers = new JSONArray();
@@ -112,17 +112,20 @@ public final class PriceChecker {
                 if (!SearchResult.sameProduct(p.title, r.title)) continue;
                 if (Boolean.FALSE.equals(r.inStock)) continue;
                 // cel mai ieftin din fiecare magazin (lista e deja ordonată după preț)
-                if (!storesSeen.add(r.store.id)) continue;
+                if (!storesSeen.add(r.seller != null ? r.seller : r.store.id)) continue;
                 JSONObject o = new JSONObject();
-                o.put("store", r.store.name);
-                o.put("host", WebFetcher.hostOf(r.url));
+                String sellerHost0 = r.seller != null ? r.seller : WebFetcher.hostOf(r.url);
+                SafetyChecker.quickLevel(sellerHost0); // ca alerta să poată avertiza la magazine riscante
+                String sellerHost = r.seller != null ? r.seller : WebFetcher.hostOf(r.url);
+                o.put("store", r.seller != null ? Store.nameForHost(r.seller) : r.store.name);
+                o.put("host", sellerHost);
                 o.put("title", r.title);
                 o.put("price", r.price);
                 o.put("url", r.url);
                 o.put("from", r.priceIsFrom);
                 offers.put(o);
                 // prețurile „de la” ale comparatorului nu sunt oferte sigure: nu le iau ca minim
-                if (!r.priceIsFrom) p.considerBest(r.price, WebFetcher.hostOf(r.url), r.url, now);
+                if (!r.priceIsFrom) p.considerBest(r.price, sellerHost, r.url, now);
             }
         } catch (Exception ignored) {
         }

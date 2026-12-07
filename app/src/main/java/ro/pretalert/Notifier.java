@@ -84,6 +84,13 @@ public final class Notifier {
             if (oldAt > 0) body.append(", pe ").append(android.text.format.DateFormat.format("d MMM", oldAt));
         }
         if (target && p.targetPrice > 0) body.append("\nȚinta ta: ").append(money(p.targetPrice, p.currency));
+        String bestHost = p.bestStore != null ? p.bestStore : p.store;
+        String level = SafetyChecker.cachedLevel(bestHost);
+        if (SafetyChecker.LEVEL_RISK.equals(level)) {
+            body.append("\n🔴 Atenție: magazinul are semne de risc. Verifică-l înainte să plătești.");
+        } else if (!SafetyChecker.LEVEL_OK.equals(level)) {
+            body.append("\n🟡 Magazin necunoscut. Deschide oferta ca să vezi raportul de siguranță.");
+        }
 
         Notification n = new Notification.Builder(ctx, CHANNEL)
                 .setSmallIcon(R.drawable.ic_stat_price)

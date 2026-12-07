@@ -46,8 +46,8 @@ import java.util.UUID;
 import java.util.concurrent.Executors;
 
 public class MainActivity extends Activity {
-    private static final int WEB_WORKERS = 3;
-    private static final long STORE_TIMEOUT_MS = 22000;
+    private static final int WEB_WORKERS = 4;
+    private SearchRunner runner;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
 
@@ -64,10 +64,8 @@ public class MainActivity extends Activity {
     private boolean showAccessories;
     private String query;
     private int searchGen;
-    private final LinkedList<Store> queue = new LinkedList<>();
     private final Map<Store, TextView> chips = new HashMap<>();
     private final List<WebView> workers = new ArrayList<>();
-    private final List<PageLoader.Job> jobs = new ArrayList<>();
     private int pending;
 
     // urmărite
@@ -100,6 +98,7 @@ public class MainActivity extends Activity {
             webHost.addView(w, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             workers.add(w);
         }
+        runner = new SearchRunner(workers);
         searchPage = buildSearchPage();
         trackedPage = buildTrackedPage();
         content.addView(searchPage, new FrameLayout.LayoutParams(-1, -1));
@@ -290,12 +289,12 @@ public class MainActivity extends Activity {
         v.setOrientation(LinearLayout.VERTICAL);
         v.setPadding(Ui.dp(this, 24), Ui.dp(this, 28), Ui.dp(this, 24), Ui.dp(this, 24));
         v.addView(Ui.text(this, "Ce vrei să cumperi?", 22, Ui.TEXT, true));
-        TextView d = Ui.text(this, "Caut în același timp pe eMAG, Altex, Media Galaxy, Flanco, Cel.ro, PC Garage, evoMAG, Vexio și Compari.ro, și îți arăt ofertele de la cel mai mic preț.",
+        TextView d = Ui.text(this, "Recunosc ce cauți (electronice, auto, băuturi, cosmetice, bricolaj, sport, cărți, jucării, modă, animale, supermarket) și caut deodată în magazinele de profil, în cele mari și în comparatoare (Compari.ro, Google Shopping). Îți arăt toate ofertele de la cel mai mic preț, cu siguranța fiecărui magazin.",
                 15, Ui.MUTED, false);
         d.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 20));
         v.addView(d);
         v.addView(Ui.text(this, "Încearcă:", 13, Ui.MUTED, true));
-        String[] ex = {"iPhone 15 128GB", "Samsung Galaxy S24", "aspirator Dyson V15", "televizor LG OLED 55", "PlayStation 5"};
+        String[] ex = {"iPhone 15 128GB", "baterie auto Varta 74Ah", "whisky Jameson 0.7", "parfum Lattafa Asad", "bormasina Bosch"};
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
         for (final String e : ex) {
@@ -341,9 +340,9 @@ public class MainActivity extends Activity {
         resultsAdapter.notifyDataSetChanged();
         intro.setVisibility(View.GONE);
 
-        List<Store> stores = Store.enabled(this);
-        queue.clear();
-        queue.addAll(stores);
+        List<Store> stores = Store.forQuery(this, q);
+        List<String> cats = Store.categoriesFor(q);
+        categoryNote = cats.isEmpty() ? "" : "Domeniu: " + joinLabels(cats) + " · ";
         pending = stores.size();
         chips.clear();
         statusRow.removeAllViews();
@@ -355,51 +354,45 @@ public class MainActivity extends Activity {
             chips.put(s, c);
         }
         statusScroll.setVisibility(View.VISIBLE);
+        statusScroll.scrollTo(0, 0);
         updateSummary();
-        for (WebView w : workers) runNext(w, searchGen);
-    }
-
-    private void runNext(final WebView w, final int gen) {
-        if (gen != searchGen) return;
-        final Store s = queue.poll();
-        if (s == null) return;
-        String expr = "__pa.search(" + JSONObject.quote(query) + ")";
-        PageLoader.Job job = PageLoader.load(w, s.searchUrlFor(query), expr, STORE_TIMEOUT_MS, new PageLoader.Callback() {
+        final int gen = searchGen;
+        runner.start(q, stores, new SearchRunner.Listener() {
             @Override
-            public void onResult(JSONObject result) {
+            public void onStore(Store store, JSONObject result, List<SearchResult> items) {
                 if (gen != searchGen) return;
-                onStoreResult(s, result);
-                runNext(w, gen);
+                onStoreResult(store, result, items);
+            }
+
+            @Override
+            public void onFinished() {
+                if (gen != searchGen) return;
+                pending = 0;
+                updateSummary();
             }
         });
-        jobs.add(job);
     }
 
-    private void onStoreResult(final Store s, JSONObject r) {
-        pending--;
+    private String categoryNote = "";
+
+    private static String joinLabels(List<String> cats) {
+        StringBuilder sb = new StringBuilder();
+        for (String c : cats) {
+            if (sb.length() > 0) sb.append(", ");
+            sb.append(Store.categoryLabel(c));
+        }
+        return sb.toString();
+    }
+
+    private void onStoreResult(final Store s, JSONObject r, List<SearchResult> items) {
+        pending = Math.max(0, pending - 1);
         TextView chip = chips.get(s);
         String state = r == null ? "error" : r.optString("state");
-        JSONArray items = r == null ? null : r.optJSONArray("items");
-        int added = 0;
-        if (items != null) {
-            for (int i = 0; i < items.length(); i++) {
-                JSONObject o = items.optJSONObject(i);
-                if (o == null) continue;
-                SearchResult sr = new SearchResult();
-                sr.title = o.optString("title");
-                sr.url = o.optString("url");
-                sr.price = o.optDouble("price", -1);
-                sr.oldPrice = o.optDouble("old", -1);
-                sr.imageUrl = o.isNull("img") ? null : o.optString("img", null);
-                sr.store = s;
-                sr.priceIsFrom = o.optBoolean("from", false) && s.aggregator;
-                if (o.has("stock") && !o.isNull("stock")) sr.inStock = o.optBoolean("stock");
-                rawResults.add(sr);
-                added++;
-            }
-        }
+        rawResults.addAll(items);
+        checkSellers(items);
         int relevant = 0;
         for (SearchResult x : SearchResult.rank(rawResults, query, true)) if (x.store == s) relevant++;
+        final String pageUrl = r != null && r.optString("url", "").startsWith("http") ? r.optString("url") : s.homeUrl();
         if (chip != null) {
             if ("challenge".equals(state)) {
                 chip.setText("⚠ " + s.name + ": verificare");
@@ -409,31 +402,63 @@ public class MainActivity extends Activity {
                     @Override
                     public void onClick(View v) {
                         // utilizatorul trece o dată de verificare; cookie-ul rămâne pentru data viitoare
-                        Toast.makeText(MainActivity.this, s.name + " cere o verificare anti-robot. Treci de ea o dată, apoi caută din nou.", Toast.LENGTH_LONG).show();
-                        openUrl(s.searchUrlFor(query), null, -1, null);
+                        Toast.makeText(MainActivity.this, s.name + " cere o verificare (anti-robot sau acord cookie-uri). Treci de ea o dată, apoi caută din nou.", Toast.LENGTH_LONG).show();
+                        openUrl(pageUrl, null, -1, null);
                     }
                 });
-            } else if (added > 0) {
+            } else if (!items.isEmpty()) {
                 chip.setText("✓ " + s.name + " · " + relevant);
-                chip.setTextColor(Ui.GREEN);
-                chip.setBackground(Ui.round(this, Ui.GREEN_BG, 14));
+                chip.setTextColor(relevant > 0 ? Ui.GREEN : Ui.MUTED);
+                chip.setBackground(Ui.round(this, relevant > 0 ? Ui.GREEN_BG : Color.parseColor("#EEF0F3"), 14));
+                chip.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        openUrl(pageUrl, null, -1, null);
+                    }
+                });
             } else {
                 chip.setText((r == null ? "✕ " : "– ") + s.name + (r == null ? "" : " · 0"));
                 chip.setTextColor(Ui.MUTED);
                 chip.setBackground(Ui.round(this, Color.parseColor("#EEF0F3"), 14));
                 final String st = state;
+                if (r != null && s.learned(this) != null && !"challenge".equals(st)) {
+                    // poate adresa învățată nu mai e bună: o reiau de la zero data viitoare
+                    s.forget(this);
+                }
                 chip.setOnClickListener(new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
                         Toast.makeText(MainActivity.this, "error".equals(st)
-                                ? s.name + " nu a răspuns la timp. Apasă din nou pe 🔍 ca să reîncerci."
-                                : s.name + " nu are rezultate pentru această căutare. Apasă ca să vezi pagina.", Toast.LENGTH_SHORT).show();
-                        openUrl(s.searchUrlFor(query), null, -1, null);
+                                ? s.name + " nu a răspuns la timp. Caută din nou ca să reîncerci."
+                                : s.name + ": n-am găsit oferte. Îți deschid pagina ca să vezi.", Toast.LENGTH_SHORT).show();
+                        openUrl(pageUrl, null, -1, null);
                     }
                 });
             }
         }
         rerank();
+    }
+
+    /** Verific rapid, în fundal, magazinele necunoscute care apar în rezultate. */
+    private final java.util.Set<String> checkingHosts = new java.util.HashSet<>();
+
+    private void checkSellers(List<SearchResult> items) {
+        for (SearchResult r : items) {
+            final String host = r.seller;
+            if (host == null || SafetyChecker.cachedLevel(host) != null || !checkingHosts.add(host)) continue;
+            Executors.newSingleThreadExecutor().execute(new Runnable() {
+                @Override
+                public void run() {
+                    SafetyChecker.quickLevel(host);
+                    ui.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            resultsAdapter.notifyDataSetChanged();
+                        }
+                    });
+                }
+            });
+        }
     }
 
     private void rerank() {
@@ -457,14 +482,12 @@ public class MainActivity extends Activity {
         }
         String s = shown.size() == 0
                 ? (pending > 0 ? "Caut „" + query + "”…" : "Niciun rezultat pentru „" + query + "”. Încearcă alte cuvinte.")
-                : shown.size() + " oferte, de la cel mai mic preț" + (pending > 0 ? " · mai caut în " + pending + " magazine…" : "");
+                : categoryNote + shown.size() + " oferte, de la cel mai mic preț" + (pending > 0 ? " · mai caut în " + pending + " magazine…" : "");
         summary.setText(s);
     }
 
     private void cancelSearch() {
-        for (PageLoader.Job j : jobs) j.cancel();
-        jobs.clear();
-        queue.clear();
+        if (runner != null) runner.cancel();
     }
 
     private void openResult(SearchResult r) {
@@ -500,9 +523,12 @@ public class MainActivity extends Activity {
             p.query = query;
             p.recordPrice(r.price, System.currentTimeMillis());
             fillOffersFromResults(p);
-            if (!r.store.aggregator) {
-                p.safetyLevel = SafetyChecker.LEVEL_OK;
-                p.safetySummary = "✓ Magazin mare și cunoscut în România (" + r.store.domain + ")";
+            String lvl = SafetyChecker.cachedLevel(r.seller);
+            if (lvl != null) {
+                p.safetyLevel = lvl;
+                p.safetySummary = SafetyChecker.LEVEL_OK.equals(lvl)
+                        ? "✓ Magazin cunoscut (" + r.seller + ")"
+                        : "Verificare rapidă: " + SafetyChecker.labelFor(lvl) + ". Deschide produsul pentru raportul complet.";
             }
             ProductStore.upsert(this, p);
             PriceCheckJobService.schedule(this);
@@ -518,16 +544,17 @@ public class MainActivity extends Activity {
             java.util.Set<String> seen = new java.util.HashSet<>();
             long now = System.currentTimeMillis();
             for (SearchResult r : SearchResult.rank(rawResults, query, false)) {
-                if (!SearchResult.sameProduct(p.title, r.title) || !seen.add(r.store.id)) continue;
+                if (!SearchResult.sameProduct(p.title, r.title) || !seen.add(r.seller != null ? r.seller : r.store.id)) continue;
                 JSONObject o = new JSONObject();
-                o.put("store", r.store.name);
-                o.put("host", WebFetcher.hostOf(r.url));
+                String sellerHost = r.seller != null ? r.seller : WebFetcher.hostOf(r.url);
+                o.put("store", r.seller != null ? Store.nameForHost(r.seller) : r.store.name);
+                o.put("host", sellerHost);
                 o.put("title", r.title);
                 o.put("price", r.price);
                 o.put("url", r.url);
                 o.put("from", r.priceIsFrom);
                 offers.put(o);
-                if (!r.priceIsFrom) p.considerBest(r.price, WebFetcher.hostOf(r.url), r.url, now);
+                if (!r.priceIsFrom) p.considerBest(r.price, sellerHost, r.url, now);
             }
             if (offers.length() > 0) {
                 p.offersJson = offers.toString();
@@ -572,9 +599,18 @@ public class MainActivity extends Activity {
                 h.old.setVisibility(View.GONE);
                 h.badge2.setVisibility(View.GONE);
             }
-            String store = r.store.aggregator ? r.store.name + " · compară magazine" : r.store.name;
-            h.meta.setText((r.store.aggregator ? "⚪ " : "🟢 ") + store
+            String level = SafetyChecker.cachedLevel(r.seller);
+            String where;
+            if (r.store.aggregator) {
+                where = (r.seller != null ? Store.nameForHost(r.seller) + " · prin " : "prin ") + r.store.name;
+            } else {
+                where = r.store.name;
+            }
+            String warn = SafetyChecker.LEVEL_RISK.equals(level) ? "  ·  magazin riscant!"
+                    : SafetyChecker.LEVEL_WARN.equals(level) ? "  ·  magazin necunoscut" : "";
+            h.meta.setText(SafetyChecker.emojiFor(level) + " " + where + warn
                     + (Boolean.FALSE.equals(r.inStock) ? "  ·  stoc epuizat" : ""));
+            h.meta.setTextColor(SafetyChecker.LEVEL_RISK.equals(level) ? Ui.RED : Ui.MUTED);
             h.badge.setVisibility(i == 0 ? View.VISIBLE : View.GONE);
             boolean isTracked = ProductStore.findByUrl(MainActivity.this, ProductActivity.clean(r.url)) != null;
             h.bell.setText(isTracked ? "🔔" : "🔕");
@@ -983,11 +1019,11 @@ public class MainActivity extends Activity {
     }
 
     private void chooseStores() {
-        final List<Store> all = Store.ALL;
+        final List<Store> all = Store.unique();
         String[] names = new String[all.size()];
         final boolean[] on = new boolean[all.size()];
         for (int i = 0; i < all.size(); i++) {
-            names[i] = all.get(i).name + (all.get(i).aggregator ? " (comparator: sute de magazine)" : "");
+            names[i] = all.get(i).name + "  (" + (all.get(i).aggregator ? "comparator" : Store.categoryLabel(all.get(i).category)) + ")";
             on[i] = Store.isEnabled(this, all.get(i));
         }
         new AlertDialog.Builder(this)
@@ -1030,7 +1066,8 @@ public class MainActivity extends Activity {
     private void showAbout() {
         new AlertDialog.Builder(this)
                 .setTitle("Cum funcționează")
-                .setMessage("• Caută: scrii produsul, iar eu caut în paralel în magazinele bifate și ordonez ofertele după preț. Accesoriile (huse, folii, cabluri) sunt ascunse; le poți afișa.\n\n"
+                .setMessage("• Caută: scrii produsul; recunosc domeniul (auto, băuturi, cosmetice etc.) și caut în paralel în magazinele de profil, în cele mari și în comparatoare (Compari.ro, Google Shopping), apoi ordonez ofertele după preț. Accesoriile sunt ascunse; le poți afișa.\n\n"
+                        + "• 🟢 magazin cunoscut · 🟡 necunoscut, verifică înainte · 🔴 semne de risc (domeniu nou, nume care imită alt magazin). Raportul complet apare când deschizi oferta.\n\n"
                         + "• Apasă pe o ofertă ca s-o deschizi aici, în aplicație. Jos vezi prețul și dacă magazinul e sigur.\n\n"
                         + "• 🔕 / Urmărește prețul: verific periodic produsul în TOATE magazinele și țin minte cel mai mic preț găsit vreodată, cu magazinul și data. Te anunț când apare un minim nou sau când ajunge la prețul dorit.\n\n"
                         + "• În Urmărite, apasă pe un produs ca să vezi ofertele pe magazine.\n\n"

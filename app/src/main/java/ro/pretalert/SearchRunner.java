@@ -71,13 +71,37 @@ public final class SearchRunner {
         if (g != gen) return;
         final Store s = queue.poll();
         if (s == null) return;
+        final Context ctx = w.getContext();
+        String url = s.searchUrlFor(ctx, query);
+        if (url != null) {
+            search(w, g, s, url, null);
+            return;
+        }
+        // Magazin nou: îi caut întâi caseta de căutare pe prima pagină și țin minte adresa.
+        jobs.add(PageLoader.load(w, s.homeUrl(), "__pa.searchForm()", 16000, new PageLoader.Callback() {
+            @Override
+            public void onResult(JSONObject r) {
+                if (g != gen) return;
+                String tpl = r == null ? null : r.optString("template", null);
+                if (tpl == null || tpl.isEmpty()) tpl = s.homeUrl() + "search?q={q}";
+                boolean sure = r != null && !"guess".equals(r.optString("how"));
+                if (sure) s.learn(ctx, tpl);
+                search(w, g, s, Store.fill(tpl, query), sure ? null : tpl);
+            }
+        }));
+    }
+
+    /** @param learnIfResults adresa ghicită, de ținut minte doar dacă aduce rezultate */
+    private void search(final WebView w, final int g, final Store s, String url, final String learnIfResults) {
         String expr = "__pa.search(" + JSONObject.quote(query) + ")";
-        jobs.add(PageLoader.load(w, s.searchUrlFor(query), expr, STORE_TIMEOUT_MS, new PageLoader.Callback() {
+        jobs.add(PageLoader.load(w, url, expr, STORE_TIMEOUT_MS, new PageLoader.Callback() {
             @Override
             public void onResult(JSONObject result) {
                 if (g != gen) return;
                 pending--;
-                listener.onStore(s, result, toResults(s, result));
+                List<SearchResult> items = toResults(s, result);
+                if (learnIfResults != null && !items.isEmpty()) s.learn(w.getContext(), learnIfResults);
+                listener.onStore(s, result, items);
                 if (pending == 0) listener.onFinished();
                 else next(w, g);
             }
@@ -100,6 +124,14 @@ public final class SearchRunner {
             sr.store = s;
             sr.priceIsFrom = o.optBoolean("from", false) && s.aggregator;
             if (o.has("stock") && !o.isNull("stock")) sr.inStock = o.optBoolean("stock");
+            String host = WebFetcher.hostOf(sr.url);
+            if (s.aggregator) {
+                // la comparatoare, magazinul real e scris pe card (ex. „pcgarage.ro”) sau e în link
+                String seller = o.isNull("seller") ? null : o.optString("seller", null);
+                sr.seller = seller != null ? seller : (host.contains(s.domain) ? null : host);
+            } else {
+                sr.seller = host;
+            }
             out.add(sr);
         }
         return out;

@@ -18,6 +18,8 @@ public class SearchResult {
     public double oldPrice = -1;
     public String imageUrl;
     public Store store;
+    /** Domeniul magazinului care vinde efectiv (la comparatoare poate fi altul decât sursa). */
+    public String seller;
     public Boolean inStock;
     public boolean priceIsFrom;  // „de la X lei” (comparatoare)
     public boolean accessory;
