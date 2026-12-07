@@ -1,0 +1,48 @@
+{
+ "emag": {
+  "url": "https://www.emag.ro/search/iphone%2015",
+  "http": 511,
+  "state": "challenge",
+  "title": "eMAG Captcha",
+  "items": []
+ },
+ "altex": {
+  "url": "https://altex.ro/cauta/?q=iphone+15",
+  "error": "Page.goto: net::ERR_HTTP2_PROTOCOL_ERROR at https://altex.ro/cauta/?q=iphone+15\nCall log:\nnavigating to \"https://altex.ro/cauta/?q=iphone+15\", waiting until \"domcontentloaded\"\n"
+ },
+ "mediagalaxy": {
+  "url": "https://mediagalaxy.ro/cauta/?q=iphone+15",
+  "error": "Page.goto: net::ERR_HTTP2_PROTOCOL_ERROR at https://mediagalaxy.ro/cauta/?q=iphone+15\nCall log:\nnavigating to \"https://mediagalaxy.ro/cauta/?q=iphone+15\", waiting until \"domcontentloaded\"\n"
+ },
+ "flanco": {
+  "url": "https://www.flanco.ro/catalogsearch/result/?q=iphone+15",
+  "http": 403,
+  "error": "Page.add_script_tag: Refused to execute inline script because it violates the following Content Security Policy directive: \"script-src 'nonce-fM1CDvQqoWPPd9z0GuRHW0' 'unsafe-eval' https://challenges.cloudflare.com\". Either the 'unsafe-inline' keyword, a hash ('sha256-KaFISsaxkDomiWnU1XKswSJiB575CjGy"
+ },
+ "cel": {
+  "url": "https://www.cel.ro/cauta/iphone+15/",
+  "error": "Page.goto: Timeout 40000ms exceeded.\nCall log:\nnavigating to \"https://www.cel.ro/cauta/iphone+15/\", waiting until \"domcontentloaded\"\n"
+ },
+ "pcgarage": {
+  "url": "https://www.pcgarage.ro/cauta/iphone+15/",
+  "http": 403,
+  "error": "Page.add_script_tag: Refused to execute inline script because it violates the following Content Security Policy directive: \"script-src 'nonce-oLT3THsTPLgCe93vBCLnEa' 'unsafe-eval' https://challenges.cloudflare.com\". Either the 'unsafe-inline' keyword, a hash ('sha256-KaFISsaxkDomiWnU1XKswSJiB575CjGy"
+ },
+ "evomag": {
+  "url": "https://www.evomag.ro/?sn.q=iphone+15",
+  "http": 429,
+  "state": "empty",
+  "title": "Eroare temporară",
+  "items": []
+ },
+ "vexio": {
+  "url": "https://www.vexio.ro/search/?q=iphone+15",
+  "http": 403,
+  "error": "Page.add_script_tag: Refused to execute inline script because it violates the following Content Security Policy directive: \"script-src 'nonce-8fvtKlY5pCVGuJ3wnR4U0B' 'unsafe-eval' https://challenges.cloudflare.com\". Either the 'unsafe-inline' keyword, a hash ('sha256-KaFISsaxkDomiWnU1XKswSJiB575CjGy"
+ },
+ "compari": {
+  "url": "https://www.compari.ro/CategorySearch.php?st=iphone+15",
+  "http": 403,
+  "error": "Page.add_script_tag: Refused to execute inline script because it violates the following Content Security Policy directive: \"script-src 'nonce-44twsKz6MOhXeYnPeGTd0e' 'unsafe-eval' https://challenges.cloudflare.com\". Either the 'unsafe-inline' keyword, a hash ('sha256-KaFISsaxkDomiWnU1XKswSJiB575CjGy"
+ }
+}
