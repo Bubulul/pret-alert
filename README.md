@@ -17,7 +17,7 @@ Prețul se citește din datele structurate (schema.org), pe care le au majoritat
 1. Fă-ți un cont gratuit pe github.com.
 2. Creează un repository nou, apoi apasă *uploading an existing file* și trage în pagină **tot conținutul** acestui folder (inclusiv folderul `.github`).
 3. Mergi la tab-ul **Actions**. Build-ul pornește singur și durează câteva minute.
-4. Deschide build-ul terminat și descarcă **PretAlert-apk** de jos (o arhivă .zip cu `app-debug.apk`).
+4. Când build-ul e gata, APK-ul apare la **Releases**: github.com/Bubulul/pret-alert/releases/latest/download/PretAlert.apk
 
 ## Instalare pe Motorola
 1. Copiază `app-debug.apk` pe telefon (sau descarcă-l direct de pe telefon).
